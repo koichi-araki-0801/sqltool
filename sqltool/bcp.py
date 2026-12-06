@@ -11,6 +11,10 @@ class BcpError(Exception):
     pass
 
 
+class BcpNotFound(Exception):
+    pass
+
+
 class Cancelled(Exception):
     pass
 
@@ -31,7 +35,10 @@ def run(cmd: list[str], cancel: threading.Event) -> None:
     """bcp を動かす。中止が立てば kill して Cancelled。終了コードが 0 でなければ BcpError。"""
     if cancel.is_set():
         raise Cancelled()
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except FileNotFoundError as e:
+        raise BcpNotFound() from e
     chunks: list[bytes] = []
     reader = threading.Thread(target=lambda: chunks.append(p.stdout.read()), daemon=True)
     reader.start()
@@ -54,6 +61,6 @@ def run(cmd: list[str], cancel: threading.Event) -> None:
         reader.join(timeout=5)
         p.stdout.close()
     if p.returncode != 0:
-        text = b"".join(chunks).decode("mbcs", errors="replace")
+        text = b"".join(chunks).decode("oem", errors="replace")
         tail = "\n".join(text.strip().splitlines()[-20:])
         raise BcpError(tail or f"bcp が終了コード {p.returncode} で終わりました")

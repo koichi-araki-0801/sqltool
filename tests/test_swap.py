@@ -146,3 +146,42 @@ def test_swap_cancel_during_bcp_in_drops_temp(run, dst_conn, monkeypatch):
     assert _count(c, "dbo.Fee") == 3
     assert _temps(c) == 0
     assert not list(Path(tempfile.gettempdir()).glob("sqltool_swap_*"))
+
+
+@pytest.mark.db
+def test_swap_type_mismatch_changes_nothing(run, dst_conn, tmp_path):
+    c = dst_conn("SqltoolA")
+    c.cursor().execute("ALTER TABLE dbo.顧客 ALTER COLUMN 氏名 nvarchar(80) NOT NULL")
+    c.commit()
+    out = run("顧客")
+    assert out.status == "error"
+    assert out.messages[-1][1] == "SqltoolA.dbo.顧客：移行元と列の型が違うため入替しません（氏名：nvarchar(50) → nvarchar(80)）"
+    assert _count(c, "dbo.顧客") == 0
+    assert not (tmp_path / "backup").exists()
+
+
+@pytest.mark.db
+def test_swap_identity_gaps_kept(run, src_conn, dst_conn):
+    s = src_conn("SqltoolA")
+    s.cursor().execute("DELETE FROM dbo.Fee WHERE FeeId BETWEEN 2 AND 4")
+    s.commit()
+    out = run("Fee")
+    assert out.status == "ok", out.messages
+    ids = [r[0] for r in dst_conn("SqltoolA").cursor().execute("SELECT FeeId FROM dbo.Fee ORDER BY FeeId")]
+    assert ids == [1, 5, 6, 7, 8, 9, 10]
+
+
+@pytest.mark.db
+def test_swap_rowversion_and_computed(run, src_conn, dst_conn):
+    ddl = ("CREATE TABLE dbo.Ver (Id int NOT NULL PRIMARY KEY, A int NOT NULL, B AS (A * 2), RV rowversion)")
+    for f in (src_conn, dst_conn):
+        c = f("SqltoolA")
+        c.cursor().execute(ddl)
+        c.commit()
+    s = src_conn("SqltoolA")
+    s.cursor().execute("INSERT INTO dbo.Ver (Id, A) VALUES (1, 10), (2, 20)")
+    s.commit()
+    out = run("Ver")
+    assert out.status == "ok", out.messages
+    rows = dst_conn("SqltoolA").cursor().execute("SELECT Id, A, B FROM dbo.Ver ORDER BY Id").fetchall()
+    assert [tuple(r) for r in rows] == [(1, 10, 20), (2, 20, 40)]

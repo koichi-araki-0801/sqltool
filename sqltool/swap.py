@@ -17,7 +17,7 @@ from sqltool.names import ObjName, quote
 
 
 def temp_name(obj: ObjName) -> str:
-    safe = re.sub(r"[^0-9A-Za-z]", "_", obj.name)
+    safe = re.sub(r"[^0-9A-Za-z]", "_", obj.name)[:60]
     return f"##swap_{safe}_{os.getpid()}_{datetime.now().strftime('%H%M%S%f')[:9]}"
 
 
@@ -39,11 +39,43 @@ def _check(cancel: threading.Event) -> None:
 
 
 def _dst_columns(cur, t: Target) -> list[tuple[str, bool, bool, bool]]:
-    """(名前, 入れる列か, IDENTITY か) を column_id 順に。入れない列は計算列と rowversion。"""
+    """(名前, 計算列か, rowversion か, IDENTITY か) を column_id 順に。計算列と rowversion は INSERT に入れない。"""
     cur.execute(
         "SELECT name, is_computed, CASE WHEN system_type_id = 189 THEN 1 ELSE 0 END, is_identity "
         "FROM sys.columns WHERE object_id = OBJECT_ID(?) ORDER BY column_id", t.dst.three_part())
     return [(r[0], bool(r[1]), bool(r[2]), bool(r[3])) for r in cur.fetchall()]
+
+
+def _type_text(name: str, max_length: int, precision: int, scale: int) -> str:
+    if name in ("decimal", "numeric"):
+        return f"{name}({precision},{scale})"
+    if name in ("char", "varchar", "binary", "varbinary"):
+        return f"{name}({'max' if max_length == -1 else max_length})"
+    if name in ("nchar", "nvarchar"):
+        return f"{name}({'max' if max_length == -1 else max_length // 2})"
+    if name in ("datetime2", "time", "datetimeoffset"):
+        return f"{name}({scale})"
+    return name
+
+
+def column_types(cur, table: ObjName) -> list[tuple[str, str, str | None]]:
+    """(列名, 型の表記, 照合順序) を column_id 順に。"""
+    cur.execute(
+        "SELECT c.name, ty.name, c.max_length, c.precision, c.scale, c.collation_name "
+        "FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
+        "WHERE c.object_id = OBJECT_ID(?) ORDER BY c.column_id", table.three_part())
+    return [(r[0], _type_text(r[1], r[2], r[3], r[4]), r[5]) for r in cur.fetchall()]
+
+
+def first_type_diff(src_types, dst_types) -> tuple[str, str, str] | None:
+    """名前・数・順番が同じ列の並びで、型・長さ・精度・位取り・照合順序が最初に違う列。(列名, 移行元の型, 移行先の型)。
+    NULL 可かどうかは見ない。"""
+    for (n, st, sc), (_, dt, dc) in zip(src_types, dst_types):
+        if st != dt or sc != dc:
+            if st == dt:
+                return n, f"{st} collate {sc}", f"{dt} collate {dc}"
+            return n, st, dt
+    return None
 
 
 def _count(cur, table: str) -> int:
@@ -53,6 +85,7 @@ def _count(cur, table: str) -> int:
 def _drop_temp(conn, name: str) -> None:
     try:
         conn.rollback()
+        conn.cursor().execute("SET LOCK_TIMEOUT 5000")
         conn.cursor().execute(f"IF OBJECT_ID('tempdb..{name}') IS NOT NULL DROP TABLE {name}")
         conn.commit()
     except pyodbc.Error:
@@ -77,6 +110,16 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
         cols = _dst_columns(cur, t)
         if columns_differ(t.columns, [c[0] for c in cols]):
             return err(f"{d}：移行元と列が違うため入替しません")
+        sconn = db.connect(src, t.src.db)
+        try:
+            src_types = column_types(sconn.cursor(), t.src)
+        finally:
+            sconn.close()
+        diff = first_type_diff(src_types, column_types(cur, t.dst))
+        if diff:
+            return err(f"{d}：移行元と列の型が違うため入替しません（{diff[0]}：{diff[1]} → {diff[2]}）")
+        conn.rollback()
+        cur.execute("SET XACT_ABORT ON; SET NOCOUNT ON;")
         insert_cols = [c[0] for c in cols if not c[1] and not c[2]]
         has_identity = any(c[3] for c in cols)
         _check(cancel)
@@ -124,7 +167,7 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
     except (_Cancel, bcp.Cancelled):
         _rollback(conn)
         return err(f"{d}：中止しました（ROLLBACK 済み）")
-    except FileNotFoundError:
+    except bcp.BcpNotFound:
         _rollback(conn)
         return err(f"{d}：bcp が見つかりません（SQL Server のコマンドラインツールを入れてください）")
     except Exception as e:  # noqa: BLE001 - どんな失敗でもその表だけ戻して次へ
