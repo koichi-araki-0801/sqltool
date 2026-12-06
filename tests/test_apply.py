@@ -159,3 +159,53 @@ def test_missing_principals(src_conn, dst_conn):
 
 def test_current_script_none_when_absent(src_conn, dst_conn):
     assert apply.current_script(dst_conn("SqltoolA"), _target(src_conn, "v_Fee")) is None
+
+
+def test_apply_foreign_object_type_is_error(src_conn, dst_conn, tmp_path):
+    d = dst_conn("SqltoolA")
+    d.cursor().execute("CREATE SYNONYM dbo.v_Fee FOR dbo.Fee")
+    d.commit()
+    out, _ = _run(src_conn, dst_conn, "v_Fee", tmp_path)
+    assert out.status == "error"
+    assert ("ERROR", "SqltoolA.dbo.v_Fee：移行先に別の種類のオブジェクトがあるため反映しません（SN）") in out.messages
+    assert not (tmp_path / "backup").exists()
+
+
+def test_apply_kind_mismatch_is_error(src_conn, dst_conn, tmp_path):
+    d = dst_conn("SqltoolA")
+    d.cursor().execute("CREATE VIEW dbo.usp_Fee AS SELECT 1 AS x")
+    d.commit()
+    out, _ = _run(src_conn, dst_conn, "usp_Fee", tmp_path)
+    assert out.status == "error"
+    assert ("ERROR", "SqltoolA.dbo.usp_Fee：移行先に別の種類のオブジェクトがあるため反映しません（V）") in out.messages
+    now = dst_conn("SqltoolA").cursor().execute("SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.usp_Fee'))").fetchone()[0]
+    assert "SELECT 1 AS x" in now
+
+
+def test_apply_extra_dst_grant_is_kept_and_reported(src_conn, dst_conn, tmp_path):
+    _run(src_conn, dst_conn, "v_Fee", tmp_path)
+    d = dst_conn("SqltoolA")
+    d.cursor().execute("GRANT SELECT ON dbo.v_Fee TO guest")
+    d.commit()
+    out, _ = _run(src_conn, dst_conn, "v_Fee", tmp_path)
+    assert out.status == "skip"
+    assert ("INFO", "SqltoolA.dbo.v_Fee：移行先にだけある権限があります（取り消しはしません）："
+                    "GRANT SELECT ON [dbo].[v_Fee] TO [guest];") in out.messages
+
+
+def test_apply_different_state_counts_as_different(src_conn, dst_conn, tmp_path):
+    _run(src_conn, dst_conn, "v_Fee", tmp_path)
+    d = dst_conn("SqltoolA")
+    d.cursor().execute("DENY SELECT ON dbo.v_Fee TO role_read")
+    d.commit()
+    out, _ = _run(src_conn, dst_conn, "v_Fee", tmp_path)
+    assert out.status == "ok"
+    assert ("INFO", "SqltoolA.dbo.v_Fee：権限だけ反映しました") in out.messages
+
+
+def test_apply_later_grant_failure_rolls_back_definition(src_conn, dst_conn, tmp_path, monkeypatch):
+    monkeypatch.setattr(apply.scripter, "grant_sql", lambda p, two: "GRANT BOGUS ON NOWHERE TO NOONE;")
+    out, _ = _run(src_conn, dst_conn, "v_Fee", tmp_path)
+    assert out.status == "error"
+    assert out.messages[-1][1].startswith("SqltoolA.dbo.v_Fee：反映に失敗しました（ROLLBACK しました）：")
+    assert _oid(dst_conn("SqltoolA"), "v_Fee") is None

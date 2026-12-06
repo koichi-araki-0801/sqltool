@@ -9,7 +9,7 @@ from sqltool.rows import TargetRow
 
 Kind = str  # "表"・"ビュー"・"プロシージャ"・"関数"・"トリガー"
 
-_KINDS = {"U": "表", "V": "ビュー", "P": "プロシージャ", "FN": "関数", "IF": "関数", "TF": "関数", "TR": "トリガー"}
+KINDS = {"U": "表", "V": "ビュー", "P": "プロシージャ", "FN": "関数", "IF": "関数", "TF": "関数", "TR": "トリガー"}
 _RANK = {"表": 0, "関数": 1, "ビュー": 2, "プロシージャ": 3, "トリガー": 4}
 
 # (db 名, object_id)。object_id は DB ごとに振られるので DB 名と組にする。
@@ -49,7 +49,7 @@ def _columns(conn, object_id: int) -> list[str]:
 
 def _build(conn, r) -> Target:
     db, schema, name, typ, oid, rows, ident, trig = r
-    kind = _KINDS[typ.strip()]
+    kind = KINDS[typ.strip()]
     n = ObjName(db, schema, name)
     return Target(n, n, kind, oid, int(rows or 0) if kind == "表" else None,
                   bool(ident), bool(trig), _columns(conn, oid) if kind == "表" else [])
@@ -76,10 +76,10 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
         except pyodbc.Error:
             errors.append(f"{src.display()}：移行元に接続できません")
             continue
-        if not row.prefix and found and found[0][3].strip() not in _KINDS:
+        if not row.prefix and found and found[0][3].strip() not in KINDS:
             errors.append(f"{src.display()}：対応していない種類です（{found[0][3].strip()}）")
             continue
-        found = [r for r in found if r[3].strip() in _KINDS]
+        found = [r for r in found if r[3].strip() in KINDS]
         if not found:
             errors.append(f"{src.display()}：移行元に見つかりません")
             continue
