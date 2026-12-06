@@ -32,7 +32,8 @@ def test_plan_prod_dry_run_skips_identity_and_trigger():
     a, b, c = _t(name="A", identity=True), _t(name="B", trigger=True), _t(name="C")
     steps, warns = runner.plan_steps([a, b, c], _ops(extract=False, apply=False, dry_run=True),
                                      Server("prod", production=True))
-    assert [s.target.src.name for s in steps] == ["C"]
+    # 本番の dry-run では、IDENTITY・トリガーのある表は入替の代わりに確認だけ行う
+    assert [(s.op, s.target.src.name) for s in steps] == [("確認", "A"), ("確認", "B"), ("入替", "C")]
     assert len(warns) == 2
     assert all(w[0] == "WARN" and "本番では IDENTITY・トリガーのある表の入替は dry-run で流しません" in w[1]
                for w in warns)
@@ -162,3 +163,55 @@ def test_run_cancel_on_last_step_and_dry_kind_passthrough(tmp_path, monkeypatch)
     assert s.cancelled is True and s.ok == 1
     assert ("DRY", "入替できます") in logs
     assert logs[-1][0] == "WARN" and logs[-1][1].startswith("中止しました：")
+
+
+def test_plan_same_server_same_table_skips_swap():
+    t, other = _t(name="A"), _t(name="B")
+    other.dst = ObjName("D", "dbo", "B2")
+    steps, warns = runner.plan_steps([t, other], _ops(extract=False, apply=False), Server("SRV"),
+                                     src=Server("srv"))
+    assert [(s.op, s.target.src.name) for s in steps] == [("入替", "B")]
+    assert warns == [("WARN", "D.dbo.A：移行元と移行先が同じ表です")]
+    steps, _ = runner.plan_steps([t], _ops(extract=False, apply=False), Server("SRV"), src=Server("other"))
+    assert len(steps) == 1
+
+
+def test_run_dispatches_check_step(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_check(src, dst, t):
+        seen.append((src.server, dst.server, t.src.name))
+        return runner.apply.Outcome("skip", [("INFO", "確認だけ")])
+
+    monkeypatch.setattr(runner.swap, "check_table", fake_check)
+    logs = []
+    s = runner.run(Server("a"), Server("b"), [Step("確認", _t())], _ops(dry_run=True), tmp_path,
+                   lambda k, m: logs.append((k, m)), lambda *a: None, threading.Event())
+    assert seen == [("a", "b", "T")]
+    assert (s.ok, s.error, s.skip) == (0, 0, 1)
+    assert ("INFO", "確認だけ") in logs
+
+
+def test_run_reports_unresolved_rows(tmp_path):
+    logs = []
+    runner.run(Server("a"), Server("b"), [], _ops(), tmp_path, lambda k, m: logs.append((k, m)),
+               lambda *a: None, threading.Event(), unresolved=2)
+    assert logs[-1] == ("WARN", "完了：成功 0 ・失敗 0 ・飛ばし 0・解決できなかった行 2（全 0 手順）")
+
+
+def test_run_src_connections_are_autocommit(tmp_path, monkeypatch):
+    seen = []
+
+    class Conn:
+        def close(self):
+            pass
+
+    def fake_connect(server, database, autocommit=False):
+        seen.append((server.server, autocommit))
+        return Conn()
+
+    monkeypatch.setattr(runner.db, "connect", fake_connect)
+    monkeypatch.setattr(runner.apply, "apply_object", lambda *a: runner.apply.Outcome("ok", []))
+    runner.run(Server("a"), Server("b"), [Step("反映", _t())], _ops(), tmp_path, lambda k, m: None,
+               lambda *a: None, threading.Event())
+    assert sorted(seen) == [("a", True), ("b", False)]

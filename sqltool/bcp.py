@@ -1,4 +1,5 @@
 """bcp コマンドの組み立てと実行。"""
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -36,7 +37,9 @@ def run(cmd: list[str], cancel: threading.Event) -> None:
     if cancel.is_set():
         raise Cancelled()
     try:
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # 窓の exe から動かすので、bcp のコンソールの窓を出さない
+        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **flags)
     except FileNotFoundError as e:
         raise BcpNotFound() from e
     chunks: list[bytes] = []

@@ -33,6 +33,19 @@ SQL Server のオブジェクト（表・ビュー・プロシージャなど）
 - SQL Server の ODBC ドライバー。「ODBC Driver 18 for SQL Server」「ODBC Driver 17 for SQL Server」「SQL Server」の順に、端末にある最初のものを使います。
 - bcp コマンドラインツール（PATH に通っていること）。
 
+## できないこと（範囲の外）
+
+- 表のスクリプトに、外部キーとチェック制約は出しません。
+- 別名の型（ユーザー定義のデータ型）は、元の型に展開して書きます。
+- SPARSE・ROWGUIDCOL・テンポラル表・パーティション・索引のオプション（FILLFACTOR など）は書きません。
+- 列の照合順序（COLLATE）は、移行元の DB の既定の照合順序と比べ、違うときだけ書きます。
+- データ入替の間、グローバル一時表（`##swap_…`）は tempdb を使えるほかの利用者からも見えます。
+
+## ビルドと試験に要るもの
+
+- [uv](https://docs.astral.sh/uv/) と Python 3.13（`uv` が `pyproject.toml` の版をそろえます）。
+- 結合試験には、LocalDB（`sqllocaldb`）と `sqlcmd` も要ります。
+
 ## ビルド
 
 PowerShell から流します（Git Bash では PATH の OpenSSL を拾うことがあるため）。
@@ -52,5 +65,5 @@ uv run python scripts/build.py --onedir   # dist\SqlTool\（onedir）
 
 ```bash
 uv run pytest -q          # 単体試験（LocalDB を使わない）
-uv run pytest -q -m db    # 結合試験（LocalDB の MSSQLLocalDB を使う）
+uv run pytest -q -m db    # 結合試験（LocalDB のインスタンス sqltool_src・sqltool_dst を作って使う）
 ```

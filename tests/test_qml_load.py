@@ -54,7 +54,13 @@ class FakeBackend(QObject):
 
     @Slot(QUrl, "QVariantList", result="QVariantMap")
     def saveExcel(self, url, rows):
+        self.calls.append(("saveExcel", rows))
         return {"ok": True, "name": "x.xlsx", "error": ""}
+
+    @Slot(QUrl, result="QVariantMap")
+    def saveTemplate(self, url):
+        self.calls.append(("saveTemplate",))
+        return {"ok": True, "name": "t.xlsx", "error": ""}
 
     @Slot(str)
     def copyText(self, text):
@@ -225,16 +231,19 @@ def test_preview_rows_show_warning_badges(qtbot, qtlog):
     backend = FakeBackend()
     _, root = _load(qtbot, backend)
     item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
-            "columnsDiffer": True, "large": True, "missingPrincipals": ["role_read", "u1"], "error": ""}
+            "columnsDiffer": True, "tableDiffers": True, "identity": True, "large": True,
+            "missingPrincipals": ["role_read", "u1"], "error": ""}
     bad = {"src": "SRC : D.dbo.v", "dst": "DST : D.dbo.v", "kind": "ビュー", "rows": -1, "diff": "",
-           "columnsDiffer": False, "large": False, "missingPrincipals": [], "error": "接続できません"}
+           "columnsDiffer": False, "tableDiffers": False, "identity": False, "large": False,
+           "missingPrincipals": [], "error": "接続できません"}
     plain = dict(bad, error="", diff="同じ")
     backend.previewReady.emit({"ok": True, "error": "", "items": [item, bad, plain]})
     dialog = _find(root, "previewDialog")
     qtbot.wait(100)
     items = _items_under(dialog.property("contentItem"))
     texts = [i.property("text") for i in items if type(i).__name__ != "QQuickText" and i.property("text") is not None]
-    for want in ("列が違う", "大きい表", "移行先に無い権限の相手 2 件", "エラー", "エラー 1"):
+    for want in ("列が違う", "表の定義が違う（反映しません）", "IDENTITY あり", "大きい表",
+                 "移行先に無い権限の相手 2 件", "エラー", "エラー 1"):
         assert want in texts, want
     assert any(i.property("text") == "接続できません" and i.property("visible") for i in items)
     heights = sorted(i.property("height") for i in items if i.property("notes") is not None)
@@ -295,3 +304,14 @@ def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):
 def test_unbracket_keeps_parts_with_dots(qtbot, given, want):
     _, root = _load(qtbot, FakeBackend())
     assert _call(root, "unbracket", given) == want
+
+
+def test_template_button_uses_save_template(qtbot, qtlog):
+    backend = FakeBackend()
+    _, root = _load(qtbot, backend)
+    dialog = _find(root, "templateDialog")
+    assert dialog is not None
+    dialog.accepted.emit()
+    assert ("saveTemplate",) in backend.calls
+    assert not any(c[0] == "saveExcel" for c in backend.calls)
+    assert [r.message for r in qtlog.records if r.type in BAD] == []

@@ -117,11 +117,20 @@ class Bridge(QObject):
 
     @Slot(QUrl, "QVariantList", result="QVariantMap")
     def saveExcel(self, url: QUrl, rows):
-        """表を Excel に書き出す。rows が空ならひな形（見出しと見本の 1 行）。"""
+        """表を Excel に書き出す。空の行は書かない。書く行が無ければ見出しだけ。"""
+        got = [rowsmod.TargetRow(str(r[0] or "").strip(), str(r[1] or "").strip(), r[2] is True) for r in rows or []]
+        return self._save(url, lambda p: rowsmod.write_excel(p, [r for r in got if r.src or r.dst]))
+
+    @Slot(QUrl, result="QVariantMap")
+    def saveTemplate(self, url: QUrl):
+        """ひな形（見出しと見本の 1 行）を書き出す。"""
+        return self._save(url, rowsmod.write_template)
+
+    @staticmethod
+    def _save(url: QUrl, write) -> dict:
         path = Path(url.toLocalFile())
         try:
-            rowsmod.write_excel(path, [rowsmod.TargetRow(str(r[0] or ""), str(r[1] or ""), r[2] is True)
-                                       for r in rows or []])
+            write(path)
             return {"ok": True, "name": path.name, "error": ""}
         except Exception as e:  # noqa: BLE001 - 画面に出す
             return {"ok": False, "name": path.name, "error": str(e)}

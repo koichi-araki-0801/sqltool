@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 
 _MSG = "名前は DB.スキーマ.オブジェクト で書いてください"
+_MSG_TWO = "名前は DB.スキーマ.オブジェクト で書いてください（スキーマを省くときは DB..オブジェクト）"
 _BAD_FILE_CHARS = re.compile(r'[\/:*?"<>|]')
 
 
@@ -85,8 +86,8 @@ def _split(s: str) -> list[str]:
 
 def parse_name(s: str) -> ObjName:
     parts = _split(s or "")
-    if len(parts) == 2:
-        parts = [parts[0], "dbo", parts[1]]
+    if len(parts) == 2:  # DB.名前 と スキーマ.名前 を見分けられないので、推し量らない
+        raise ValueError(_MSG_TWO)
     if len(parts) != 3 or not parts[0] or not parts[2]:
         raise ValueError(_MSG)
     return ObjName(parts[0], parts[1] or "dbo", parts[2])

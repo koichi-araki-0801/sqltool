@@ -38,14 +38,20 @@ def read_excel(path: Path) -> list[TargetRow]:
 
 
 def write_excel(path: Path, rows: list[TargetRow]) -> None:
+    """見出しと rows を書く。rows が空なら見出しだけ。"""
     wb = Workbook()
     ws = wb.active
     ws.append(_HEADERS)
-    for r in rows or [TargetRow("TrustDB.dbo.usp_Fee")]:
+    for r in rows:
         ws.append([r.src, r.dst, "○" if r.prefix else ""])
     for col, w in zip("ABC", (40, 40, 14)):
         ws.column_dimensions[col].width = w
     wb.save(path)
+
+
+def write_template(path: Path) -> None:
+    """ひな形：見出しと見本の 1 行。"""
+    write_excel(path, [TargetRow("TrustDB.dbo.usp_Fee")])
 
 
 def validate(rows: list[TargetRow]) -> list[str]:

@@ -1,7 +1,7 @@
 import pytest
 from openpyxl import Workbook
 
-from sqltool.rows import TargetRow, read_excel, validate, write_excel
+from sqltool.rows import TargetRow, read_excel, validate, write_excel, write_template
 
 
 def test_roundtrip(tmp_path):
@@ -13,8 +13,17 @@ def test_roundtrip(tmp_path):
 
 def test_template_has_one_sample(tmp_path):
     p = tmp_path / "t.xlsx"
-    write_excel(p, [])
+    write_template(p)
     assert read_excel(p) == [TargetRow("TrustDB.dbo.usp_Fee")]
+
+
+def test_write_excel_without_rows_writes_only_header(tmp_path):
+    from openpyxl import load_workbook
+    p = tmp_path / "e.xlsx"
+    write_excel(p, [])
+    assert read_excel(p) == []
+    wb = load_workbook(p)
+    assert wb.active.max_row == 1 and wb.active["A1"].value.startswith("移行元")
 
 
 def _book(tmp_path, data):

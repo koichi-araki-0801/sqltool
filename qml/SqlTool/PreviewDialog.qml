@@ -8,7 +8,8 @@ import SqlTool
 
 Popup {
     id: root
-    // backend.previewReady の items：[{src, dst, kind, rows, diff, columnsDiffer, large, missingPrincipals, error}]
+    // backend.previewReady の items：
+    // [{src, dst, kind, rows, diff, columnsDiffer, tableDiffers, identity, large, missingPrincipals, error}]
     property var items: []
     property int selected: -1
     function select(i) { selected = i }
@@ -108,12 +109,15 @@ Popup {
                         id: row
                         required property var modelData
                         required property int index
-                        // 注意の印（エラー・列が違う・大きい表・移行先に無い権限の相手）。あるときだけ 2 段目に出す
+                        // 注意の印（エラー・列が違う・表の定義が違う・IDENTITY・大きい表・移行先に無い権限の相手）。
+                        // あるときだけ 2 段目に出す
                         readonly property var notes: {
                             var n = []
                             var m = modelData || {}   // 一覧を入れ替える途中は undefined になる
                             if (m.error) n.push({ t: "エラー", v: "destructive" })
                             if (m.columnsDiffer) n.push({ t: "列が違う", v: "warning" })
+                            if (m.tableDiffers) n.push({ t: "表の定義が違う（反映しません）", v: "warning" })
+                            if (m.identity) n.push({ t: "IDENTITY あり", v: "outline" })
                             if (m.large) n.push({ t: "大きい表", v: "warning" })
                             if (m.missingPrincipals && m.missingPrincipals.length > 0)
                                 n.push({ t: "移行先に無い権限の相手 " + m.missingPrincipals.length + " 件", v: "outline" })

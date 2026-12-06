@@ -185,3 +185,64 @@ def test_swap_rowversion_and_computed(run, src_conn, dst_conn):
     assert out.status == "ok", out.messages
     rows = dst_conn("SqltoolA").cursor().execute("SELECT Id, A, B FROM dbo.Ver ORDER BY Id").fetchall()
     assert [tuple(r) for r in rows] == [(1, 10, 20), (2, 20, 40)]
+
+
+@pytest.mark.db
+def test_swap_missing_dst_table_dry_run_is_skip(run, tmp_path):
+    out = run("FeeX", dry_run=True)  # FeeX は移行先に無い
+    assert out.status == "skip"
+    assert out.messages == [("WARN", "SqltoolA.dbo.FeeX：移行先に表がありません（反映が dry-run のときは入替を確かめられません）")]
+    assert not (tmp_path / "backup").exists()
+
+
+@pytest.mark.db
+def test_swap_missing_dst_table_is_error(run, tmp_path):
+    out = run("FeeX")
+    assert out.status == "error"
+    assert out.messages == [("ERROR", "SqltoolA.dbo.FeeX：移行先に表がありません")]
+    assert not (tmp_path / "backup").exists()
+
+
+@pytest.mark.db
+def test_swap_logs_backup_path(run, tmp_path):
+    out = run("Fee", dry_run=True)
+    path = tmp_path / "backup" / "SqltoolA.dbo.Fee.bcp"
+    assert ("INFO", f"SqltoolA.dbo.Fee：退避しました（{path}）") in out.messages
+
+
+@pytest.fixture
+def check(src_server, dst_server, src_conn):
+    def go(name):
+        return swap.check_table(src_server, dst_server, _target(src_conn, name))
+    return go
+
+
+@pytest.mark.db
+def test_check_table_counts_only(check, dst_conn, tmp_path):
+    out = check("Fee")
+    assert out.status == "skip"
+    assert out.messages == [("INFO", "SqltoolA.dbo.Fee：確認だけ行いました"
+                                     "（移行元 10 行・移行先 3 行。本番の dry-run のため入替は流しません）")]
+    c = dst_conn("SqltoolA")
+    assert _count(c, "dbo.Fee") == 3
+    assert _temps(c) == 0
+    ident = c.cursor().execute("SELECT IDENT_CURRENT('dbo.Fee')").fetchone()[0]
+    assert int(ident) == 3  # IDENTITY の現在値は進まない
+
+
+@pytest.mark.db
+def test_check_table_type_mismatch_is_error(check, dst_conn):
+    c = dst_conn("SqltoolA")
+    c.cursor().execute("ALTER TABLE dbo.顧客 ALTER COLUMN 氏名 nvarchar(80) NOT NULL")
+    c.commit()
+    out = check("顧客")
+    assert out.status == "error"
+    assert out.messages == [("ERROR", "SqltoolA.dbo.顧客：移行元と列の型が違うため入替しません（氏名：nvarchar(50) → nvarchar(80)）")]
+
+
+@pytest.mark.db
+def test_check_table_column_mismatch_and_missing(check):
+    assert check("Price").messages == [("ERROR", "SqltoolA.dbo.Price：移行元と列が違うため入替しません")]
+    out = check("FeeX")
+    assert out.status == "skip"
+    assert out.messages == [("WARN", "SqltoolA.dbo.FeeX：移行先に表がありません（反映が dry-run のときは入替を確かめられません）")]

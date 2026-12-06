@@ -40,3 +40,18 @@ def test_run_cancel_kills():
     threading.Timer(0.5, ev.set).start()
     with pytest.raises(bcp.Cancelled):
         bcp.run([sys.executable, "-c", "import time; time.sleep(30)"], ev)
+
+
+def test_run_hides_console_window(monkeypatch):
+    seen = {}
+
+    class FakePopen:
+        def __init__(self, cmd, **kw):
+            seen.update(kw)
+            raise FileNotFoundError()
+
+    monkeypatch.setattr(bcp.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(bcp.os, "name", "nt")
+    with pytest.raises(bcp.BcpNotFound):
+        bcp.run(["bcp"], threading.Event())
+    assert seen.get("creationflags") == bcp.subprocess.CREATE_NO_WINDOW

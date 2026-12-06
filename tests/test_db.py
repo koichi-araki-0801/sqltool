@@ -56,3 +56,12 @@ def test_seed_counts(src_conn, dst_conn):
     assert s.execute("SELECT COUNT(*) FROM dbo.Price").fetchone()[0] == 2
     assert d.execute("SELECT COUNT(*) FROM dbo.Fee").fetchone()[0] == 3
     assert dst_conn("SqltoolEmpty").execute("SELECT DB_NAME()").fetchone()[0] == "SqltoolEmpty"
+
+
+def test_connect_passes_autocommit(monkeypatch):
+    seen = []
+    monkeypatch.setattr(db.pyodbc, "drivers", lambda: ["SQL Server"])
+    monkeypatch.setattr(db.pyodbc, "connect", lambda s, autocommit: seen.append(autocommit) or object())
+    db.connect(Server("x"), "D")
+    db.connect(Server("x"), "D", autocommit=True)
+    assert seen == [False, True]

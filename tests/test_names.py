@@ -12,7 +12,13 @@ def test_parse_escaped_bracket_and_space():
 
 def test_parse_default_schema():
     assert parse_name("TrustDB..t") == ObjName("TrustDB", "dbo", "t")
-    assert parse_name("TrustDB.t") == ObjName("TrustDB", "dbo", "t")
+
+
+def test_parse_rejects_two_parts():
+    msg = "名前は DB.スキーマ.オブジェクト で書いてください（スキーマを省くときは DB..オブジェクト）"
+    with pytest.raises(ValueError) as e:
+        parse_name("TrustDB.t")
+    assert str(e.value) == msg
 
 def test_parse_rejects_one_part():
     with pytest.raises(ValueError, match="DB.スキーマ.オブジェクト"):

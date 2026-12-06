@@ -657,12 +657,13 @@ ApplicationWindow {
     }
     FileDialog {
         id: templateDialog
+        objectName: "templateDialog"
         title: "ひな形の Excel"
         fileMode: FileDialog.SaveFile
         defaultSuffix: "xlsx"
         nameFilters: ["Excel (*.xlsx)"]
         onAccepted: {
-            var res = backend.saveExcel(selectedFile, [])
+            var res = backend.saveTemplate(selectedFile)
             win.log(res.ok ? "INFO" : "ERROR", res.ok ? "ひな形を作りました：" + res.name : "作れませんでした：" + res.error)
         }
     }

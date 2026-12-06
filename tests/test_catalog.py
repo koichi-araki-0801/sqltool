@@ -1,3 +1,4 @@
+import pyodbc
 import pytest
 
 from sqltool import catalog
@@ -120,3 +121,50 @@ def test_load_dependencies_and_order(src_conn):
     assert deps[_k(by["v_Fee"])] == {_k(by["Fee"])}
     out, cyc = catalog.order_by_dependencies(targets, deps)
     assert [t.src.name for t in out] == ["Fee", "fn_Rate", "v_Fee", "usp_Fee"] and not cyc
+
+
+class _Cur:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, *args):
+        self.sql = sql
+        if self.conn.fail_on and self.conn.fail_on in sql:
+            raise pyodbc.Error("42000", "[42000] 読めません")
+        return self
+
+    def fetchall(self):
+        if "FROM sys.objects" in self.sql:
+            return list(self.conn.rows)
+        return [("a",)]
+
+
+class _Conn:
+    def __init__(self, rows=(), fail_on=None):
+        self.rows, self.fail_on = rows, fail_on
+
+    def cursor(self):
+        return _Cur(self)
+
+
+def test_resolve_connect_failure_keeps_driver_message():
+    def conn_for(db):
+        raise pyodbc.Error("08001", "[08001] サーバーが見つかりません")
+    targets, errors = catalog.resolve(conn_for, [TargetRow("D.dbo.T")])
+    assert targets == []
+    assert errors == ["D.dbo.T：移行元に接続できません：[08001] サーバーが見つかりません"]
+
+
+def test_resolve_query_failure_is_not_a_connect_failure():
+    conn = _Conn(fail_on="FROM sys.objects")
+    targets, errors = catalog.resolve(lambda db: conn, [TargetRow("D.dbo.T")])
+    assert targets == []
+    assert errors == ["D.dbo.T：移行元のカタログを読めません：[42000] 読めません"]
+
+
+def test_resolve_one_object_failure_does_not_abort():
+    rows = [("D", "dbo", "T1", "U ", 1, 5, 0, 0), ("D", "dbo", "V1", "V ", 2, None, 0, 0)]
+    conn = _Conn(rows=rows, fail_on="ORDER BY column_id")  # 表の列を読むところだけ失敗
+    targets, errors = catalog.resolve(lambda db: conn, [TargetRow("D.dbo.X", prefix=True)])
+    assert [t.src.name for t in targets] == ["V1"]
+    assert errors == ["D.dbo.T1：移行元のカタログを読めません：[42000] 読めません"]

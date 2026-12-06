@@ -78,6 +78,33 @@ def first_type_diff(src_types, dst_types) -> tuple[str, str, str] | None:
     return None
 
 
+def _table_missing(cur, t: Target) -> bool:
+    return cur.execute("SELECT OBJECT_ID(?, 'U')", t.dst.three_part()).fetchone()[0] is None
+
+
+def _missing_outcome(t: Target, dry_run: bool) -> Outcome:
+    d = t.dst.display()
+    if dry_run:  # 反映も dry-run なら、表はまだ作られていない
+        return Outcome("skip", [("WARN", f"{d}：移行先に表がありません（反映が dry-run のときは入替を確かめられません）")])
+    return Outcome("error", [("ERROR", f"{d}：移行先に表がありません")])
+
+
+def _mismatch(src: Server, cur, t: Target, dst_names: list[str]) -> str | None:
+    """列の名前・数・順番、型・照合順序が移行元とそろわなければ、その誤りの文。"""
+    d = t.dst.display()
+    if columns_differ(t.columns, dst_names):
+        return f"{d}：移行元と列が違うため入替しません"
+    sconn = db.connect(src, t.src.db, autocommit=True)
+    try:
+        src_types = column_types(sconn.cursor(), t.src)
+    finally:
+        sconn.close()
+    diff = first_type_diff(src_types, column_types(cur, t.dst))
+    if diff:
+        return f"{d}：移行元と列の型が違うため入替しません（{diff[0]}：{diff[1]} → {diff[2]}）"
+    return None
+
+
 def _count(cur, table: str) -> int:
     return int(cur.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
 
@@ -107,17 +134,12 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
     try:
         conn = db.connect(dst, t.dst.db)
         cur = conn.cursor()
+        if _table_missing(cur, t):
+            return _missing_outcome(t, dry_run)
         cols = _dst_columns(cur, t)
-        if columns_differ(t.columns, [c[0] for c in cols]):
-            return err(f"{d}：移行元と列が違うため入替しません")
-        sconn = db.connect(src, t.src.db)
-        try:
-            src_types = column_types(sconn.cursor(), t.src)
-        finally:
-            sconn.close()
-        diff = first_type_diff(src_types, column_types(cur, t.dst))
-        if diff:
-            return err(f"{d}：移行元と列の型が違うため入替しません（{diff[0]}：{diff[1]} → {diff[2]}）")
+        bad = _mismatch(src, cur, t, [c[0] for c in cols])
+        if bad:
+            return err(bad)
         conn.rollback()
         cur.execute("SET XACT_ABORT ON; SET NOCOUNT ON;")
         insert_cols = [c[0] for c in cols if not c[1] and not c[2]]
@@ -127,6 +149,7 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
         backup = Path(folder) / "backup" / f"{t.dst.file_stem()}.bcp"
         backup.parent.mkdir(parents=True, exist_ok=True)
         bcp.run(bcp.out_cmd(dst, t.dst, backup), cancel)
+        msgs.append(("INFO", f"{d}：退避しました（{backup}）"))
         _check(cancel)
 
         data = tmpdir / "src.bcp"
@@ -181,6 +204,35 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
             except pyodbc.Error:
                 pass
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def check_table(src: Server, dst: Server, t: Target) -> Outcome:
+    """本番の dry-run で、IDENTITY・トリガーのある表の入替の代わりに行う確認。列（名前・数・順番・型）と件数だけを見る。
+    bcp も DML も退避もしない。"""
+    d = t.dst.display()
+    conn = sconn = None
+    try:
+        conn = db.connect(dst, t.dst.db, autocommit=True)
+        cur = conn.cursor()
+        if _table_missing(cur, t):
+            return _missing_outcome(t, True)
+        bad = _mismatch(src, cur, t, [c[0] for c in _dst_columns(cur, t)])
+        if bad:
+            return Outcome("error", [("ERROR", bad)])
+        m = _count(cur, t.dst.three_part())
+        sconn = db.connect(src, t.src.db, autocommit=True)
+        n = _count(sconn.cursor(), t.src.three_part())
+        return Outcome("skip", [("INFO", f"{d}：確認だけ行いました（移行元 {n} 行・移行先 {m} 行。"
+                                         "本番の dry-run のため入替は流しません）")])
+    except Exception as e:  # noqa: BLE001 - その表だけ誤りにして次へ
+        return Outcome("error", [("ERROR", f"{d}：確認に失敗しました：{e}")])
+    finally:
+        for c in (sconn, conn):
+            if c is not None:
+                try:
+                    c.close()
+                except pyodbc.Error:
+                    pass
 
 
 def _rollback(conn) -> None:

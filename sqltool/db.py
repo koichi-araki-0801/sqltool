@@ -27,6 +27,7 @@ def conn_str(server: Server, database: str, driver: str) -> str:
     return ";".join(parts) + ";"
 
 
-def connect(server: Server, database: str) -> pyodbc.Connection:
+def connect(server: Server, database: str, autocommit: bool = False) -> pyodbc.Connection:
+    """読むだけの接続は autocommit=True（トランザクションを開いたままにしない）。反映・入替の移行先は False。"""
     driver = pick_driver(pyodbc.drivers())
-    return pyodbc.connect(conn_str(server, database, driver), autocommit=False)
+    return pyodbc.connect(conn_str(server, database, driver), autocommit=autocommit)

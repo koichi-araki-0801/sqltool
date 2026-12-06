@@ -4,15 +4,17 @@ import threading
 
 import pytest
 
-from sqltool import apply, catalog, jobs, runner, scripter
+from sqltool import apply, catalog, jobs, runner, scripter, sqltext
 from sqltool.bridge import Bridge
 from sqltool.names import ObjName
+from sqltool.rows import TargetRow
 from sqltool.runner import Summary
 
 
 class FakeConn:
-    def __init__(self, server, database):
+    def __init__(self, server, database, autocommit=False):
         self.server, self.database, self.closed = server.server, database, False
+        self.autocommit = autocommit
 
     def close(self):
         self.closed = True
@@ -21,9 +23,10 @@ class FakeConn:
 _OIDS = itertools.count(100)
 
 
-def _t(name, kind="表", rows=10, columns=("a",), oid=None, db="D"):
+def _t(name, kind="表", rows=10, columns=("a",), oid=None, db="D", identity=False):
     n = ObjName(db, "dbo", name)
-    return catalog.Target(n, n, kind, next(_OIDS) if oid is None else oid, rows if kind == "表" else None, False, False, list(columns))
+    return catalog.Target(n, n, kind, next(_OIDS) if oid is None else oid, rows if kind == "表" else None, identity,
+                          False, list(columns))
 
 
 @pytest.fixture
@@ -44,8 +47,8 @@ def conns():
 
 @pytest.fixture
 def bridge(cfg, tmp_path, conns):
-    def connect(server, database):
-        c = FakeConn(server, database)
+    def connect(server, database, autocommit=False):
+        c = FakeConn(server, database, autocommit)
         conns.append(c)
         return c
     return Bridge(cfg, tmp_path / "logs", tmp_path / "out", connect=connect)
@@ -71,12 +74,18 @@ def stub_resolve(monkeypatch):
 @pytest.fixture
 def stub_scripts(monkeypatch):
     """移行元・移行先の定義、権限、移行先の列を名前で差し替える。"""
-    box = {"src": {}, "dst": {}, "perms": {}, "missing": [], "dst_cols": {}}
+    box = {"src": {}, "dst": {}, "perms": {}, "missing": [], "dst_cols": {}, "types_differ": set()}
     monkeypatch.setattr(scripter, "script_for", lambda conn, t: box["src"][t.src.name])
     monkeypatch.setattr(apply, "current_script", lambda conn, t: box["dst"].get(t.dst.name))
     monkeypatch.setattr(scripter, "permissions", lambda conn, t: box["perms"].get(t.src.name, []))
     monkeypatch.setattr(apply, "missing_principals", lambda conn, perms: list(box["missing"]) if perms else [])
     monkeypatch.setattr(jobs, "dst_columns", lambda conn, t: box["dst_cols"].get(t.dst.name, []))
+    monkeypatch.setattr(jobs, "types_differ", lambda sconn, dconn, t: t.dst.name in box["types_differ"])
+
+    def compare(sconn, dconn, t):
+        diff = sqltext.compare(box["src"][t.src.name], box["dst"].get(t.dst.name))
+        return apply.Comparison(diff, diff == "違う")
+    monkeypatch.setattr(apply, "compare", compare)
     return box
 
 
@@ -103,12 +112,27 @@ def test_bridge_preview_uses_catalog(qtbot, bridge, stub_resolve, stub_scripts, 
     assert first["src"] == "SRC : D.dbo.Fee"
     assert first["columnsDiffer"] is False and first["large"] is False
     assert first["missingPrincipals"] == [] and first["error"] == ""
+    assert first["tableDiffers"] is True and first["identity"] is False
+    assert res["items"][1]["tableDiffers"] is False  # 表でなければ立てない
     assert bridge.diffLines(1) == ["+ CREATE VIEW v", "+ AS SELECT 1"]
     assert bridge.diffLines(2) == ["  （差分はありません）"]
     assert "-  a bigint" in bridge.diffLines(0) and "+  a int" in bridge.diffLines(0)
     assert bridge.diffLines(9) == []
     assert conns and all(c.closed for c in conns)
+    assert all(c.autocommit is True for c in conns)  # 対象の確認は読むだけ
     assert bridge.running is False
+
+
+def test_bridge_preview_type_difference_and_identity(qtbot, bridge, stub_resolve, stub_scripts):
+    stub_resolve["targets"] = [_t("Fee", identity=True), _t("Other")]
+    stub_scripts["src"] = {"Fee": "T", "Other": "O"}
+    stub_scripts["dst"] = {"Fee": "T", "Other": "O"}
+    stub_scripts["dst_cols"] = {"Fee": ["a"], "Other": ["a"]}
+    stub_scripts["types_differ"] = {"Fee"}
+    res = _preview(qtbot, bridge, [["D.dbo.Fee", "", False], ["D.dbo.Other", "", False]])
+    fee, other = res["items"]
+    assert fee["columnsDiffer"] is True and fee["identity"] is True and fee["tableDiffers"] is False
+    assert other["columnsDiffer"] is False and other["identity"] is False
 
 
 def test_bridge_preview_reports_missing_principals_and_columns(qtbot, bridge, stub_resolve, stub_scripts):
@@ -138,6 +162,7 @@ def test_bridge_preview_object_error_is_item_level(qtbot, bridge, stub_resolve, 
     res = _preview(qtbot, bridge, [["D.dbo.Bad", "", False], ["D.dbo.Good", "", False]])
     bad, good = res["items"]
     assert bad["error"] and good["error"] == "" and good["diff"] == "新規"
+    assert set(bad) == set(good)  # 誤りの行も同じ項目を持つ
     assert any(k == "ERROR" and "D.dbo.Bad" in m for k, m in logs)
 
 
@@ -154,7 +179,7 @@ def test_bridge_preview_logs_validation_and_resolve_errors(qtbot, bridge, stub_r
 
 def test_bridge_preview_all_rows_invalid_runs_nothing(qtbot, bridge, monkeypatch, logs):
     called = []
-    monkeypatch.setattr(catalog, "resolve", lambda *a: called.append(1))
+    monkeypatch.setattr(catalog, "resolve", lambda *a, **k: called.append(1))
     res = _preview(qtbot, bridge, [["nodot", "", False], ["", "x", False]])
     assert res["ok"] is False and res["items"] == [] and called == []
     assert [k for k, _ in logs].count("ERROR") == 2
@@ -180,7 +205,7 @@ def test_bridge_start_emits_progress_and_finished(qtbot, bridge, stub_resolve, m
     stub_resolve["targets"] = [_t("Fee")]
     seen = {}
 
-    def fake_run(cfg_src, cfg_dst, steps, ops, out_dir, log, progress, cancel):
+    def fake_run(cfg_src, cfg_dst, steps, ops, out_dir, log, progress, cancel, unresolved=0):
         seen.update(src=cfg_src.server, dst=cfg_dst.server, steps=[(s.op, s.target.src.name) for s in steps],
                     ops=ops, out=out_dir)
         progress(0, 1, "抽出 D.dbo.Fee")
@@ -207,7 +232,7 @@ def test_bridge_start_emits_progress_and_finished(qtbot, bridge, stub_resolve, m
 def test_bridge_start_uses_default_out_when_blank(qtbot, bridge, stub_resolve, monkeypatch, tmp_path):
     stub_resolve["targets"] = [_t("Fee")]
     seen = {}
-    monkeypatch.setattr(runner, "run", lambda *a: seen.setdefault("out", a[4]) and Summary(0, 0, 0, 0, False))
+    monkeypatch.setattr(runner, "run", lambda *a, **k: seen.setdefault("out", a[4]) and Summary(0, 0, 0, 0, False))
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         _start(bridge, out="  ")
     assert str(seen["out"]) == str(tmp_path / "out")
@@ -217,7 +242,7 @@ def test_bridge_cancel_sets_event(qtbot, bridge, stub_resolve, monkeypatch):
     stub_resolve["targets"] = [_t("Fee")]
     entered = threading.Event()
 
-    def fake_run(cfg_src, cfg_dst, steps, ops, out_dir, log, progress, cancel):
+    def fake_run(cfg_src, cfg_dst, steps, ops, out_dir, log, progress, cancel, unresolved=0):
         entered.set()
         assert cancel.wait(5)
         return Summary(0, 0, 0, 1, True)
@@ -234,7 +259,7 @@ def test_bridge_shutdown_cancels_and_joins(qtbot, bridge, stub_resolve, monkeypa
     stub_resolve["targets"] = [_t("Fee")]
     entered = threading.Event()
 
-    def fake_run(cfg_src, cfg_dst, steps, ops, out_dir, log, progress, cancel):
+    def fake_run(cfg_src, cfg_dst, steps, ops, out_dir, log, progress, cancel, unresolved=0):
         entered.set()
         cancel.wait(5)
         return Summary(0, 0, 0, 1, True)
@@ -260,7 +285,7 @@ def test_bridge_open_log_folder_uses_current_folder(bridge, tmp_path, monkeypatc
 def test_bridge_start_asks_before_large_tables(qtbot, bridge, stub_resolve, monkeypatch, logs):
     stub_resolve["targets"] = [_t("Big", rows=101), _t("Small", rows=100), _t("v_X", "ビュー")]
     ran = []
-    monkeypatch.setattr(runner, "run", lambda *a: ran.append(1) or Summary(0, 0, 0, 0, False))
+    monkeypatch.setattr(runner, "run", lambda *a, **k: ran.append(1) or Summary(0, 0, 0, 0, False))
     ops = {"extract": False, "apply": False, "swap": True, "delete": False, "dryRun": False}
     with qtbot.waitSignal(bridge.needsLargeConfirm, timeout=5000) as blocker:
         assert _start(bridge, ops=ops) is True
@@ -271,11 +296,34 @@ def test_bridge_start_asks_before_large_tables(qtbot, bridge, stub_resolve, monk
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         assert _start(bridge, ops=ops, confirm=True) is True
     assert ran == [1]
+    assert logs.count(("WARN", "D.dbo.v_X：ビューのため入替を飛ばします")) == 1  # 確かめ直しでは重ねて出さない
+
+
+def test_bridge_start_passes_unresolved_rows(qtbot, bridge, stub_resolve, monkeypatch, logs):
+    stub_resolve["targets"] = [_t("Fee")]
+    stub_resolve["errors"] = ["D.dbo.zz：移行元に見つかりません"]
+    seen = {}
+    monkeypatch.setattr(runner, "run", lambda *a, **k: seen.update(k) or Summary(1, 0, 0, 1, False))
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        assert _start(bridge, rows=[["D.dbo.Fee", "", False], ["nodot", "", False], ["", "", False],
+                                    ["D.dbo.zz", "", False]]) is True
+    assert seen["unresolved"] == 2  # 名前の誤り 1・見つからない 1。空の行は数えない
+
+
+def test_bridge_start_passes_src_to_plan(qtbot, bridge, stub_resolve, monkeypatch):
+    stub_resolve["targets"] = [_t("Fee")]
+    seen = {}
+    real = runner.plan_steps
+    monkeypatch.setattr(runner, "plan_steps", lambda *a, **k: seen.update(k) or real(*a, **k))
+    monkeypatch.setattr(runner, "run", lambda *a, **k: Summary(0, 0, 0, 0, False))
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        _start(bridge)
+    assert seen["src"].server == "SRC"
 
 
 def test_bridge_large_tables_only_matter_for_swap(qtbot, bridge, stub_resolve, monkeypatch):
     stub_resolve["targets"] = [_t("Big", rows=101)]
-    monkeypatch.setattr(runner, "run", lambda *a: Summary(1, 0, 0, 1, False))
+    monkeypatch.setattr(runner, "run", lambda *a, **k: Summary(1, 0, 0, 1, False))
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         assert _start(bridge) is True
 
@@ -283,7 +331,7 @@ def test_bridge_large_tables_only_matter_for_swap(qtbot, bridge, stub_resolve, m
 def test_bridge_rejects_second_job_while_running(qtbot, bridge, stub_resolve, monkeypatch, logs):
     stub_resolve["targets"] = [_t("Fee")]
     gate = threading.Event()
-    monkeypatch.setattr(runner, "run", lambda *a: gate.wait(5) and Summary(0, 0, 0, 0, False))
+    monkeypatch.setattr(runner, "run", lambda *a, **k: gate.wait(5) and Summary(0, 0, 0, 0, False))
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         assert _start(bridge) is True
         assert _start(bridge) is False
@@ -337,6 +385,16 @@ def test_bridge_excel_round_trip(bridge, tmp_path):
     assert bad["ok"] is False and bad["error"]
 
 
+def test_bridge_save_excel_without_rows_writes_header_only(bridge, tmp_path):
+    from PySide6.QtCore import QUrl
+    url = QUrl.fromLocalFile(str(tmp_path / "e.xlsx"))
+    assert bridge.saveExcel(url, [["", "", False]])["ok"] is True  # 空の行だけの表
+    assert bridge.loadExcel(url)["rows"] == []
+    tpl = QUrl.fromLocalFile(str(tmp_path / "t.xlsx"))
+    assert bridge.saveTemplate(tpl) == {"ok": True, "name": "t.xlsx", "error": ""}
+    assert bridge.loadExcel(tpl)["rows"] == [["TrustDB.dbo.usp_Fee", "", False]]
+
+
 @pytest.mark.db
 def test_bridge_preview_against_localdb(qtbot, src_server, dst_server, tmp_path):
     p = tmp_path / "appconfig.json"
@@ -363,3 +421,44 @@ def test_bridge_start_dry_run_against_localdb(qtbot, src_server, dst_server, tmp
     assert (error, total, cancelled) == (0, 2, False) and ok + skip == 2
     assert list((tmp_path / "out").glob("*/extract/SqltoolA.dbo.v_Fee.sql"))
     assert list((tmp_path / "logs").glob("*.log"))
+
+
+def _localdb_bridge(tmp_path, src_server, dst_server):
+    p = tmp_path / "appconfig.json"
+    p.write_text(json.dumps({"sources": [{"server": src_server.server}],
+                             "targets": [{"server": dst_server.server}]}), encoding="utf-8")
+    return Bridge(p, tmp_path / "logs", tmp_path / "out")
+
+
+@pytest.mark.db
+def test_preview_agrees_with_apply_against_localdb(qtbot, src_server, dst_server, src_conn, dst_conn, tmp_path):
+    s = src_conn("SqltoolA")
+    s.cursor().execute("CREATE VIEW dbo.v_Crlf AS\r\nSELECT FeeId FROM dbo.Fee\r\n")  # 定義が CRLF で終わる
+    s.commit()
+    rows = [["SqltoolA.dbo.v_Crlf", "", False], ["SqltoolA.dbo.v_Fee", "", False]]
+    ts, _ = catalog.resolve(src_conn, [TargetRow(r[0]) for r in rows])
+    for t in ts:
+        assert apply.apply_object(src_conn("SqltoolA"), dst_conn("SqltoolA"), t, tmp_path, False).status == "ok"
+    d = dst_conn("SqltoolA")
+    d.cursor().execute("GRANT SELECT ON dbo.v_Fee TO guest")  # 移行先にだけある権限
+    d.commit()
+    b = _localdb_bridge(tmp_path, src_server, dst_server)
+    res = _preview(qtbot, b, rows)
+    assert [(i["dst"].split(" : ")[1], i["diff"]) for i in res["items"]] == [
+        ("SqltoolA.dbo.v_Crlf", "同じ"), ("SqltoolA.dbo.v_Fee", "同じ")]
+
+
+@pytest.mark.db
+def test_preview_table_checks_against_localdb(qtbot, src_server, dst_server, dst_conn, tmp_path):
+    d = dst_conn("SqltoolA")
+    d.cursor().execute("ALTER TABLE dbo.顧客 ALTER COLUMN 氏名 nvarchar(80) NOT NULL")
+    d.commit()
+    b = _localdb_bridge(tmp_path, src_server, dst_server)
+    res = _preview(qtbot, b, [["SqltoolA.dbo.顧客", "", False], ["SqltoolA.dbo.Fee", "", False],
+                              ["SqltoolA.dbo.Price", "", False]])
+    by = {i["dst"].split(" : ")[1]: i for i in res["items"]}
+    assert by["SqltoolA.dbo.顧客"]["columnsDiffer"] is True  # 型だけが違う
+    assert by["SqltoolA.dbo.顧客"]["tableDiffers"] is True
+    assert by["SqltoolA.dbo.Fee"]["columnsDiffer"] is False and by["SqltoolA.dbo.Fee"]["identity"] is True
+    assert by["SqltoolA.dbo.Fee"]["tableDiffers"] is False
+    assert by["SqltoolA.dbo.Price"]["columnsDiffer"] is True and by["SqltoolA.dbo.Price"]["tableDiffers"] is True

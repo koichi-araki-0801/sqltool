@@ -55,6 +55,13 @@ def _build(conn, r) -> Target:
                   bool(ident), bool(trig), _columns(conn, oid) if kind == "表" else [])
 
 
+def _driver_message(e: Exception) -> str:
+    """pyodbc の例外は (SQLSTATE, 本文)。本文だけを出す。"""
+    if isinstance(e, pyodbc.Error) and len(e.args) >= 2 and isinstance(e.args[1], str):
+        return e.args[1]
+    return str(e)
+
+
 def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
             rows: list[TargetRow]) -> tuple[list[Target], list[str]]:
     conns: dict[str, pyodbc.Connection] = {}
@@ -66,15 +73,19 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
         try:
             if src.db not in conns:
                 conns[src.db] = src_conn_for(src.db)
-            conn = conns[src.db]
+        except Exception as e:  # noqa: BLE001 - ドライバーが無いなども、その行の誤りにする
+            errors.append(f"{src.display()}：移行元に接続できません：{_driver_message(e)}")
+            continue
+        conn = conns[src.db]
+        try:
             cur = conn.cursor()
             if row.prefix:
                 cur.execute(_SELECT.format(cmp="LIKE ?") + " ORDER BY o.name", src.schema, like_prefix(src.name))
             else:
                 cur.execute(_SELECT.format(cmp="= ?"), src.schema, src.name)
             found = cur.fetchall()
-        except pyodbc.Error:
-            errors.append(f"{src.display()}：移行元に接続できません")
+        except pyodbc.Error as e:
+            errors.append(f"{src.display()}：移行元のカタログを読めません：{_driver_message(e)}")
             continue
         if not row.prefix and found and found[0][3].strip() not in KINDS:
             errors.append(f"{src.display()}：対応していない種類です（{found[0][3].strip()}）")
@@ -87,8 +98,13 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
             key = (r[0], r[4])
             if key in seen:
                 continue
+            try:
+                t = _build(conn, r)
+            except pyodbc.Error as e:  # そのオブジェクトだけ誤りにして続ける
+                errors.append(f"{ObjName(r[0], r[1], r[2]).display()}：移行元のカタログを読めません："
+                              f"{_driver_message(e)}")
+                continue
             seen.add(key)
-            t = _build(conn, r)
             if not row.prefix and row.dst.strip():
                 t.dst = parse_name(row.dst)
             targets.append(t)

@@ -76,7 +76,9 @@ def test_apply_skips_same(src_conn, dst_conn, tmp_path):
     assert out.status == "ok"
     out, _ = _run(src_conn, dst_conn, "v_Fee", tmp_path)
     assert out.status == "skip"
-    assert out.messages == [("INFO", "SqltoolA.dbo.v_Fee：移行元と同じ定義のため飛ばしました")]
+    backup = tmp_path / "backup" / "SqltoolA.dbo.v_Fee.sql"
+    assert out.messages == [("INFO", f"SqltoolA.dbo.v_Fee：退避しました（{backup}）"),
+                            ("INFO", "SqltoolA.dbo.v_Fee：移行元と同じ定義のため飛ばしました")]
 
 
 def test_apply_skips_same_table(src_conn, dst_conn, tmp_path):
@@ -107,7 +109,7 @@ def test_apply_skips_grant_to_missing_principal(src_conn, dst_conn, tmp_path):
     # 2 回目：権限は永久に同じにならないが、定義が同じなら飛ばし、WARN は毎回出す
     out, _ = _run(src_conn, dst_conn, "usp_Fee", tmp_path)
     assert out.status == "skip"
-    assert [k for k, _ in out.messages] == ["WARN", "INFO"]
+    assert [k for k, _ in out.messages] == ["WARN", "INFO", "INFO"]
 
 
 def test_apply_error_15151_fallback_warns(src_conn, dst_conn, tmp_path, monkeypatch):
@@ -201,6 +203,8 @@ def test_apply_different_state_counts_as_different(src_conn, dst_conn, tmp_path)
     out, _ = _run(src_conn, dst_conn, "v_Fee", tmp_path)
     assert out.status == "ok"
     assert ("INFO", "SqltoolA.dbo.v_Fee：権限だけ反映しました") in out.messages
+    # 置き換える DENY は「移行先にだけある権限」に出さない
+    assert not any("移行先にだけある権限" in m for _, m in out.messages)
 
 
 def test_apply_later_grant_failure_rolls_back_definition(src_conn, dst_conn, tmp_path, monkeypatch):
@@ -209,3 +213,46 @@ def test_apply_later_grant_failure_rolls_back_definition(src_conn, dst_conn, tmp
     assert out.status == "error"
     assert out.messages[-1][1].startswith("SqltoolA.dbo.v_Fee：反映に失敗しました（ROLLBACK しました）：")
     assert _oid(dst_conn("SqltoolA"), "v_Fee") is None
+
+
+def _add_crlf_view(src_conn):
+    s = src_conn("SqltoolA")
+    s.cursor().execute("CREATE VIEW dbo.v_Crlf AS\r\nSELECT FeeId FROM dbo.Fee\r\n")
+    s.commit()
+
+
+def test_compare_object_matches_apply(src_conn, dst_conn, tmp_path):
+    _add_crlf_view(src_conn)
+    t = _target(src_conn, "v_Crlf")
+    assert apply.compare_object(src_conn("SqltoolA"), dst_conn("SqltoolA"), t) == "新規"
+    assert _run(src_conn, dst_conn, "v_Crlf", tmp_path)[0].status == "ok"
+    assert apply.compare_object(src_conn("SqltoolA"), dst_conn("SqltoolA"), t) == "同じ"
+    assert _run(src_conn, dst_conn, "v_Crlf", tmp_path)[0].status == "skip"
+
+
+def test_compare_object_rules(src_conn, dst_conn, tmp_path):
+    _run(src_conn, dst_conn, "v_Fee", tmp_path)
+    d = dst_conn("SqltoolA")
+    d.cursor().execute("GRANT SELECT ON dbo.v_Fee TO guest")  # 移行先にだけある権限は「同じ」のまま
+    d.commit()
+    v = _target(src_conn, "v_Fee")
+    assert apply.compare_object(src_conn("SqltoolA"), dst_conn("SqltoolA"), v) == "同じ"
+    d.cursor().execute("REVOKE SELECT ON dbo.v_Fee FROM role_read")
+    d.commit()
+    assert apply.compare_object(src_conn("SqltoolA"), dst_conn("SqltoolA"), v) == "違う"
+    # 移行先に無い相手への GRANT は数えない
+    _run(src_conn, dst_conn, "usp_Fee", tmp_path)
+    usp = _target(src_conn, "usp_Fee")
+    assert apply.compare_object(src_conn("SqltoolA"), dst_conn("SqltoolA"), usp) == "同じ"
+    price = _target(src_conn, "Price")
+    got = apply.compare(src_conn("SqltoolA"), dst_conn("SqltoolA"), price)
+    assert (got.diff, got.definition_differs) == ("違う", True)
+
+
+def test_apply_logs_backup_path(src_conn, dst_conn, tmp_path):
+    d = dst_conn("SqltoolA")
+    d.cursor().execute("CREATE PROCEDURE dbo.usp_Fee AS SELECT 1 AS OldVersion;")
+    d.commit()
+    out, _ = _run(src_conn, dst_conn, "usp_Fee", tmp_path)
+    path = tmp_path / "backup" / "SqltoolA.dbo.usp_Fee.sql"
+    assert ("INFO", f"SqltoolA.dbo.usp_Fee：退避しました（{path}）") in out.messages
