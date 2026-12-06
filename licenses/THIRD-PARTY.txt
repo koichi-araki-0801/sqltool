@@ -1,0 +1,125 @@
+第三者のソフトウェアの一覧（PySide6-Essentials 6.12.1 の SPDX SBOM から作成）
+元: pyside6-essentials-6.12.1.spdx.json（pyside6-essentials-6.12.1）
+
+PySide6・Qt は LGPL-3.0-only で使う（licenses/LGPL-3.0.txt と GPL-3.0.txt）。
+
+- CMake 4.3.2: NOASSERTION
+- CMake generator Ninja 1.10.2: NOASSERTION
+- Compiler MSVC 19.44.35227.0: NOASSERTION
+- CPython 3.14.3: NOASSERTION
+- CPython interpreter 3.14.3: NOASSERTION
+- Linker MSVC 14.44.35227.0: NOASSERTION
+- pyside6 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- pyside6-essentials 6.12.1: NOASSERTION
+    2026 QtGroup
+- PySide6PackageConfigFiles 6.12.1: BSD-3-Clause
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- PySide6PackageFiles 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- pyside6qml 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- pyside6remoteobjects 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- PySidePlugin 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtConcurrent 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtCore 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtDBus 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtDesigner 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtGui 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtHelp 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtLabsStyleKit 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtNetwork 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtOpenGL 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtOpenGLWidgets 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtPrintSupport 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtQml 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtQmlFeatures 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtQuick 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtQuickControls2 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtQuickTest 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtQuickWidgets 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtSql 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtSvg 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtSvgWidgets 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtTest 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtUiTools 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtWidgets 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- QtXml 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+- uiplugin 6.12.1: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+    Copyright (C) The Qt Company Ltd. and other contributors.
+
+
+その他の Python パッケージ（uv.lock の版）:
+- pyodbc 5.5.0: MIT
+- openpyxl 3.1.5: MIT
+- et-xmlfile 2.0.0: MIT
+
+lucide-static 1.61.0（アイコン。qml/SqlTool/icons/ の 26 個）: ISC
+うち chevron-down・corner-up-left・link・log-out・moon・x は Feather 由来で MIT。
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project（同梱のうち）: chevron-down, corner-up-left, link, log-out, moon, x
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
