@@ -48,7 +48,7 @@ SQL Server のオブジェクト（表・ビュー・プロシージャなど）
 
 ## ビルド
 
-PowerShell から流します（Git Bash では PATH の OpenSSL を拾うことがあるため）。
+`scriptsuild.bat` をダブルクリックするか、PowerShell から流します（Git Bash では PATH の OpenSSL を拾うことがあるため）。`build.bat` は引数（`--onedir`・`--clean`）をそのまま `build.py` に渡します。
 
 ```powershell
 uv run python scripts/build.py            # dist\SqlTool.exe（onefile）
