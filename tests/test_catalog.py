@@ -1,0 +1,122 @@
+import pytest
+
+from sqltool import catalog
+from sqltool.catalog import Target
+from sqltool.names import ObjName, parse_name
+from sqltool.rows import TargetRow
+
+
+def _t(name, kind, oid, db="D"):
+    n = ObjName(db, "dbo", name)
+    return Target(n, n, kind, oid, None, False, False, [])
+
+
+def _k(t):
+    return (t.src.db, t.object_id)
+
+
+def test_order_simple():
+    usp = _t("usp", "プロシージャ", 1)
+    v = _t("v", "ビュー", 2)
+    tb = _t("t", "表", 3)
+    fn = _t("fn", "関数", 4)
+    deps = {_k(usp): {_k(v), _k(fn)}, _k(v): {_k(tb)}}
+    out, cyc = catalog.order_by_dependencies([usp, v, tb, fn], deps)
+    assert [t.src.name for t in out] == ["t", "fn", "v", "usp"]
+    assert cyc is False
+
+
+def test_order_cycle_keeps_input():
+    a = _t("a", "ビュー", 1)
+    b = _t("b", "ビュー", 2)
+    out, cyc = catalog.order_by_dependencies([b, a], {_k(a): {_k(b)}, _k(b): {_k(a)}})
+    assert out == [b, a]
+    assert cyc is True
+
+
+def test_order_same_object_id_in_different_dbs():
+    a = _t("a", "表", 1, db="X")
+    b = _t("b", "ビュー", 1, db="Y")
+    out, cyc = catalog.order_by_dependencies([b, a], {("Y", 1): {("X", 1)}})
+    assert [t.src.name for t in out] == ["a", "b"] and not cyc
+
+
+@pytest.mark.db
+def test_resolve_kinds_rows_flags(src_conn):
+    targets, errors = catalog.resolve(src_conn, [
+        TargetRow("SqltoolA.dbo.Fee"), TargetRow("SqltoolA.dbo.Log_T"),
+        TargetRow("SqltoolA.dbo.v_Fee"), TargetRow("SqltoolA.dbo.usp_Fee"),
+        TargetRow("SqltoolA.dbo.fn_Rate"), TargetRow("SqltoolA.dbo.tr_Log_T"),
+    ])
+    assert errors == []
+    by = {t.src.name: t for t in targets}
+    fee = by["Fee"]
+    assert (fee.kind, fee.rows, fee.has_identity, fee.has_trigger) == ("表", 10, True, False)
+    assert fee.columns == ["FeeId", "Amount", "Note"]
+    assert by["Log_T"].has_trigger is True and by["Log_T"].has_identity is False
+    assert by["v_Fee"].kind == "ビュー" and by["v_Fee"].rows is None and by["v_Fee"].columns == []
+    assert by["usp_Fee"].kind == "プロシージャ"
+    assert by["fn_Rate"].kind == "関数"
+    assert by["tr_Log_T"].kind == "トリガー"
+    assert [t.src.name for t in targets][:2] == ["Fee", "Log_T"]
+
+
+@pytest.mark.db
+def test_prefix_escapes_wildcards(src_conn):
+    targets, errors = catalog.resolve(src_conn, [TargetRow("SqltoolA.dbo.Fee_", prefix=True)])
+    assert errors == []
+    assert [t.src.name for t in targets] == ["Fee_Detail"]
+
+
+@pytest.mark.db
+def test_dst_defaults_to_src(src_conn):
+    targets, _ = catalog.resolve(src_conn, [
+        TargetRow("SqltoolA.dbo.Fee"),
+        TargetRow("SqltoolA.dbo.Price", "SqltoolB.dbo.Price2"),
+        TargetRow("SqltoolA.dbo.Fee_", "SqltoolB.dbo.Ignored", prefix=True),
+    ])
+    by = {t.src.name: t for t in targets}
+    assert by["Fee"].dst == by["Fee"].src
+    assert by["Price"].dst == parse_name("SqltoolB.dbo.Price2")
+    assert by["Fee_Detail"].dst == by["Fee_Detail"].src
+
+
+@pytest.mark.db
+def test_not_found_message(src_conn):
+    targets, errors = catalog.resolve(src_conn, [
+        TargetRow("SqltoolA.dbo.Nope"), TargetRow("SqltoolA.dbo.Nope_", prefix=True),
+    ])
+    assert targets == []
+    assert errors == ["SqltoolA.dbo.Nope：移行元に見つかりません", "SqltoolA.dbo.Nope_：移行元に見つかりません"]
+
+
+@pytest.mark.db
+def test_duplicates_keep_first_and_unsupported(src_conn):
+    targets, errors = catalog.resolve(src_conn, [
+        TargetRow("SqltoolA.dbo.Fee_", prefix=True), TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.X"),
+        TargetRow("SqltoolA.dbo.PK_Fee"),
+    ])
+    assert [t.src.name for t in targets] == ["Fee_Detail"]
+    assert targets[0].dst == targets[0].src
+    assert errors == ["SqltoolA.dbo.PK_Fee：対応していない種類です（PK）"]
+
+
+@pytest.mark.db
+def test_japanese_and_multi_db(src_conn):
+    targets, errors = catalog.resolve(src_conn, [TargetRow("SqltoolA.dbo.顧客"), TargetRow("SqltoolB.dbo.Item")])
+    assert errors == [] and [t.src.name for t in targets] == ["顧客", "Item"]
+    assert targets[0].rows == 3
+
+
+@pytest.mark.db
+def test_load_dependencies_and_order(src_conn):
+    targets, _ = catalog.resolve(src_conn, [
+        TargetRow("SqltoolA.dbo.usp_Fee"), TargetRow("SqltoolA.dbo.v_Fee"),
+        TargetRow("SqltoolA.dbo.fn_Rate"), TargetRow("SqltoolA.dbo.Fee"),
+    ])
+    deps = catalog.load_dependencies(src_conn("SqltoolA"), [t.object_id for t in targets])
+    by = {t.src.name: t for t in targets}
+    assert deps[_k(by["usp_Fee"])] == {_k(by["v_Fee"]), _k(by["fn_Rate"])}
+    assert deps[_k(by["v_Fee"])] == {_k(by["Fee"])}
+    out, cyc = catalog.order_by_dependencies(targets, deps)
+    assert [t.src.name for t in out] == ["Fee", "fn_Rate", "v_Fee", "usp_Fee"] and not cyc
