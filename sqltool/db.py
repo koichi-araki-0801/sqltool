@@ -13,8 +13,13 @@ def pick_driver(available: list[str]) -> str:
     raise RuntimeError("SQL Server の ODBC ドライバーが見つかりません")
 
 
+def _brace(value: str) -> str:
+    """ODBC の接続文字列の値を {} で囲む（} は }} にする）。; などで別のキーを足されないため。"""
+    return "{" + value.replace("}", "}}") + "}"
+
+
 def conn_str(server: Server, database: str, driver: str) -> str:
-    parts = [f"DRIVER={{{driver}}}", f"SERVER={server.server}", f"DATABASE={database}", "Trusted_Connection=yes"]
+    parts = [f"DRIVER={{{driver}}}", f"SERVER={_brace(server.server)}", f"DATABASE={_brace(database)}", "Trusted_Connection=yes"]
     if driver == DRIVERS[0]:
         parts.append("Encrypt=yes")
         if server.trust_server_certificate:

@@ -29,9 +29,10 @@ def localdb():
         info = _run(["sqllocaldb", "info"]).stdout.split()
         if name not in info:
             r = _run(["sqllocaldb", "create", name, "-s"])
-            assert r.returncode == 0, r.stdout + r.stderr
         else:
-            _run(["sqllocaldb", "start", name])  # 起動済みなら何も起きない
+            r = _run(["sqllocaldb", "start", name])  # 起動済みなら何も起きない
+        if r.returncode != 0:
+            pytest.skip(f"LocalDB {name} を作れない・起動できない: {r.stdout}{r.stderr}")
 
 
 def _seed(kind: str):
@@ -68,7 +69,14 @@ def _factory(server, request):
         conns.append(c)
         return c
 
-    request.addfinalizer(lambda: [c.close() for c in conns])
+    def close_all():
+        for c in conns:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    request.addfinalizer(close_all)
     return make
 
 

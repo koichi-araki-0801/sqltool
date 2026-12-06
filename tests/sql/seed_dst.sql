@@ -1,3 +1,4 @@
+-- 環境変数 SQLTOOL_DIR（mdf/ldf の置き場所）が要る。tests/conftest.py が設定する。
 USE master;
 GO
 IF DB_ID(N'SqltoolA') IS NOT NULL BEGIN ALTER DATABASE SqltoolA SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE SqltoolA; END

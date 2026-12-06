@@ -20,13 +20,20 @@ def test_conn_str_driver18_trust():
     assert "Trusted_Connection=yes" in s
     assert "Encrypt=yes" in s
     assert "TrustServerCertificate=yes" in s
-    assert "SERVER=srv" in s and "DATABASE=D" in s
+    assert "SERVER={srv}" in s and "DATABASE={D}" in s
 
 
 def test_conn_str_driver17_plain():
     s = db.conn_str(Server("srv", trust_server_certificate=True), "D", "ODBC Driver 17 for SQL Server")
     assert "Trusted_Connection=yes" in s
     assert "Encrypt" not in s and "TrustServerCertificate" not in s
+
+
+def test_conn_str_escapes_values():
+    s = db.conn_str(Server("x;Trusted_Connection=no;UID=sa"), "a}b", "ODBC Driver 17 for SQL Server")
+    assert "SERVER={x;Trusted_Connection=no;UID=sa};" in s
+    assert "DATABASE={a}}b};" in s
+    assert s.count("Trusted_Connection=yes") == 1
 
 
 @pytest.mark.db
