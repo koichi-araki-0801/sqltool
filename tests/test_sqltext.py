@@ -21,3 +21,28 @@ def test_compare_new():
 
 def test_diff_lines_marks():
     assert sqltext.diff_lines("a\nb\n", "a\nc\n") == ["  a", "- b", "+ c"]
+
+
+def test_split_trims_whitespace_only_lines():
+    assert sqltext.split_batches("GO\n   \nx\n \t\nGO") == ["x"]
+    assert sqltext.split_batches("  \n  a\n  \nb\n \nGO") == ["  a\n  \nb"]
+
+
+def test_split_without_trailing_go_and_empty():
+    assert sqltext.split_batches("a\nGO\nb") == ["a", "b"]
+    assert sqltext.split_batches("") == []
+
+
+def test_split_tab_surrounded_go():
+    assert sqltext.split_batches("a\n\tGO\t\nb") == ["a", "b"]
+
+
+def test_diff_lines_empty_and_identical():
+    assert sqltext.diff_lines("", "x") == ["+ x"]
+    assert sqltext.diff_lines("x", "") == ["- x"]
+    assert sqltext.diff_lines("a\nb", "a\nb") == ["  a", "  b"]
+
+
+def test_diff_lines_no_hint_lines():
+    out = sqltext.diff_lines("select abcdef", "select abcdeg")
+    assert out == ["- select abcdef", "+ select abcdeg"]
