@@ -1,0 +1,129 @@
+import threading
+
+import pytest
+
+from sqltool import bcp, catalog, runner
+from sqltool.names import ObjName
+from sqltool.rows import TargetRow
+from sqltool.config import Server
+from sqltool.runner import Ops, Step
+
+
+def _t(kind="表", name="T", rows=1, identity=False, trigger=False):
+    n = ObjName("D", "dbo", name)
+    return catalog.Target(n, n, kind, 1, rows if kind == "表" else None, identity, trigger, ["a"])
+
+
+def _ops(**kw):
+    base = dict(extract=True, apply=True, swap=True, delete=True, dry_run=False)
+    base.update(kw)
+    return Ops(**base)
+
+
+def test_plan_order_and_non_table_swap_warning():
+    tbl, view = _t(name="A"), _t("ビュー", "V")
+    steps, warns = runner.plan_steps([tbl, view], _ops(), Server("dst"))
+    assert [(s.op, s.target.src.name) for s in steps] == [
+        ("抽出", "A"), ("反映", "A"), ("入替", "A"), ("抽出", "V"), ("反映", "V")]
+    assert warns == [("WARN", "D.dbo.V：ビューのため入替を飛ばします")]
+
+
+def test_plan_prod_dry_run_skips_identity_and_trigger():
+    a, b, c = _t(name="A", identity=True), _t(name="B", trigger=True), _t(name="C")
+    steps, warns = runner.plan_steps([a, b, c], _ops(extract=False, apply=False, dry_run=True),
+                                     Server("prod", production=True))
+    assert [s.target.src.name for s in steps] == ["C"]
+    assert len(warns) == 2
+    assert all(w[0] == "WARN" and "本番では IDENTITY・トリガーのある表の入替は dry-run で流しません" in w[1]
+               for w in warns)
+    assert warns[0][1].startswith("prod：")
+
+
+def test_plan_prod_not_dry_run_keeps_identity():
+    steps, warns = runner.plan_steps([_t(identity=True)], _ops(extract=False, apply=False),
+                                     Server("prod", production=True))
+    assert len(steps) == 1 and warns == []
+
+
+def test_plan_nonprod_identity_warning():
+    steps, warns = runner.plan_steps([_t(identity=True)], _ops(extract=False, apply=False, dry_run=True),
+                                     Server("dev"))
+    assert len(steps) == 1
+    assert warns == [("WARN", "dev：dry-run でも IDENTITY の現在値は進みます")]
+
+
+def test_large_tables():
+    small, big, view = _t(name="S", rows=10), _t(name="B", rows=5_000_000), _t("ビュー", "V")
+    assert runner.large_tables([small, big, view], 1_000_000) == [big]
+
+
+def _targets(src_conn_for, names):
+    rows = [TargetRow(f"SqltoolA.dbo.{n}", "", False) for n in names]
+    ts, errs = catalog.resolve(src_conn_for, rows)
+    assert not errs
+    return ts
+
+
+def _count(conn, table):
+    return conn.cursor().execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+@pytest.mark.db
+def test_run_continues_after_error(src_server, dst_server, src_conn, dst_conn, tmp_path):
+    c = dst_conn("SqltoolA")
+    c.cursor().execute("INSERT INTO dbo.Fee_Detail (DetailId, FeeId) VALUES (1, 1)")
+    c.commit()
+    ts = _targets(src_conn, ["Fee", "顧客"])
+    ops = _ops(extract=False, apply=False)
+    steps, _ = runner.plan_steps(ts, ops, dst_server)
+    logs, prog = [], []
+    s = runner.run(src_server, dst_server, steps, ops, tmp_path,
+                   lambda k, m: logs.append((k, m)), lambda *a: prog.append(a), threading.Event())
+    assert (s.ok, s.error, s.skip, s.total, s.cancelled) == (1, 1, 0, 2, False)
+    assert _count(c, "dbo.顧客") == 3
+    assert logs[0][1].startswith("出力先：")
+    assert logs[-1][0] == "WARN" and logs[-1][1].startswith("完了：成功 1 ・失敗 1 ・飛ばし 0（全 2 手順）")
+    assert prog[0][:2] == (0, 2) and prog[-1] == (2, 2, "")
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+@pytest.mark.db
+def test_run_extract_apply_and_skip_swap_after_failed_apply(src_server, dst_server, src_conn, dst_conn, tmp_path):
+    # Price は列が違うので反映は失敗し、入替は飛ばされる
+    ts = _targets(src_conn, ["Price"])
+    ops = _ops()
+    steps, _ = runner.plan_steps(ts, ops, dst_server)
+    logs = []
+    s = runner.run(src_server, dst_server, steps, ops, tmp_path, lambda k, m: logs.append((k, m)),
+                   lambda *a: None, threading.Event())
+    assert s.error == 1 and s.skip == 1 and s.ok == 1  # 抽出 ok・反映 error・入替 skip
+    assert any("反映に失敗したため入替を飛ばします" in m for _, m in logs)
+    assert list(tmp_path.glob("*/extract/*.sql"))
+
+
+@pytest.mark.db
+def test_cancel_rolls_back_current_table(src_server, dst_server, src_conn, dst_conn, tmp_path, monkeypatch):
+    ts = _targets(src_conn, ["Fee", "顧客"])
+    ops = _ops(extract=False, apply=False)
+    steps, _ = runner.plan_steps(ts, ops, dst_server)
+    cancel = threading.Event()
+    real, calls = bcp.run, []
+
+    def fake(cmd, ev):
+        real(cmd, ev)
+        calls.append(cmd)
+        if len(calls) == 3:  # 1 つ目の表の bcp in の中
+            ev.set()
+            raise bcp.Cancelled()
+
+    monkeypatch.setattr(bcp, "run", fake)
+    logs = []
+    s = runner.run(src_server, dst_server, steps, ops, tmp_path, lambda k, m: logs.append((k, m)),
+                   lambda *a: None, cancel)
+    assert s.cancelled is True and s.total == 2
+    c = dst_conn("SqltoolA")
+    assert _count(c, "dbo.Fee") == 3
+    assert _count(c, "dbo.顧客") == 0
+    n = c.cursor().execute("SELECT COUNT(*) FROM tempdb.sys.objects WHERE name LIKE '##swap[_]%'").fetchone()[0]
+    assert n == 0
+    assert logs[-1][0] == "WARN" and logs[-1][1].startswith("中止しました：")
