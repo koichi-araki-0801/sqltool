@@ -10,10 +10,14 @@ def split_batches(sql: str) -> list[str]:
     cur: list[str] = []
 
     def flush() -> None:
-        text = "\n".join(cur).strip("\n")
-        if text.strip():
-            batches.append(text)
+        lines = list(cur)
         cur.clear()
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if lines:
+            batches.append("\n".join(lines))
 
     for line in sql.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if _GO.match(line):
@@ -36,6 +40,6 @@ def compare(src: str, dst: str | None) -> str:
 
 
 def diff_lines(dst: str, src: str) -> list[str]:
-    a = normalize(dst).split("\n")
-    b = normalize(src).split("\n")
+    a = normalize(dst).split("\n") if dst.strip() else []
+    b = normalize(src).split("\n") if src.strip() else []
     return [line for line in difflib.ndiff(a, b) if not line.startswith("? ")]
