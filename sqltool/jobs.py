@@ -136,7 +136,7 @@ def preview(connect, src: Server, dst: Server, raw_rows: list, limit: int, log: 
                 item, lines = _item(conns, src, dst, t, limit)
             except Exception as e:  # noqa: BLE001 - そのオブジェクトだけ誤りにして続ける
                 item = {"src": f"{src.server} : {t.src.display()}", "dst": f"{dst.server} : {t.dst.display()}",
-                        "kind": t.kind, "rows": t.rows if t.rows is not None else -1, "diff": "",
+                        "kind": t.kind, "rows": t.rows if t.kind == "表" and t.rows is not None else -1, "diff": "",
                         "columnsDiffer": False, "large": False, "missingPrincipals": [], "error": str(e)}
                 lines = []
                 log("ERROR", f"{t.src.display()}：対象の確認に失敗しました：{e}")

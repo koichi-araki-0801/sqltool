@@ -8,7 +8,8 @@ import SqlTool
 
 Popup {
     id: root
-    property var items: []          // [{srcObj, dstObj, kind, rows, diff}]
+    // backend.previewReady の items：[{src, dst, kind, rows, diff, columnsDiffer, large, missingPrincipals, error}]
+    property var items: []
     property int selected: -1
     function select(i) { selected = i }
 
@@ -25,6 +26,7 @@ Popup {
     readonly property int nDiff: count("diff", "違う")
     readonly property int nNew: count("diff", "新規")
     readonly property int nSame: count("diff", "同じ")
+    readonly property int nError: { var n = 0; for (var i = 0; i < items.length; i++) if (items[i].error) n++; return n }
     function count(k, v) { var n = 0; for (var i = 0; i < items.length; i++) if (items[i][k] === v) n++; return n }
     function fmt(n) { return n < 0 ? "—" : n.toLocaleString(Qt.locale("en_US"), "f", 0) }
 
@@ -56,6 +58,7 @@ Popup {
             UiBadge { text: "違う " + root.nDiff; variant: "warning" }
             UiBadge { text: "新規 " + root.nNew; variant: "default" }
             UiBadge { text: "同じ " + root.nSame; variant: "outline" }
+            UiBadge { visible: root.nError > 0; text: "エラー " + root.nError; variant: "destructive" }
         }
 
         // 一覧
@@ -105,8 +108,19 @@ Popup {
                         id: row
                         required property var modelData
                         required property int index
+                        // 注意の印（エラー・列が違う・大きい表・移行先に無い権限の相手）。あるときだけ 2 段目に出す
+                        readonly property var notes: {
+                            var n = []
+                            var m = modelData || {}   // 一覧を入れ替える途中は undefined になる
+                            if (m.error) n.push({ t: "エラー", v: "destructive" })
+                            if (m.columnsDiffer) n.push({ t: "列が違う", v: "warning" })
+                            if (m.large) n.push({ t: "大きい表", v: "warning" })
+                            if (m.missingPrincipals && m.missingPrincipals.length > 0)
+                                n.push({ t: "移行先に無い権限の相手 " + m.missingPrincipals.length + " 件", v: "outline" })
+                            return n
+                        }
                         width: ListView.view.width
-                        height: 36
+                        height: notes.length > 0 ? 58 : 36
                         hoverEnabled: true
                         onClicked: root.selected = index
                         background: Rectangle {
@@ -138,13 +152,13 @@ Popup {
                             }
                             // 注意の印（列が違う・大きい表・移行先に無い権限の相手・エラー）。あるときだけ 2 段目に出す
                             RowLayout {
-                                visible: (row.notes || []).length > 0
+                                visible: row.notes.length > 0
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 22
                                 spacing: 6
                                 Repeater {
                                     model: row.notes
-                                    UiBadge { required property var modelData; text: modelData.t; variant: modelData.v }
+                                    UiBadge { required property var modelData; objectName: "note-" + modelData.t; text: modelData.t; variant: modelData.v }
                                 }
                                 Text {
                                     visible: text !== ""

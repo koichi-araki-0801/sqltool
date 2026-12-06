@@ -68,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
     if smoke:
         QTimer.singleShot(2000, app.quit)
     code = app.exec()
+    # 安全網：画面が止めずに閉じた場合も、仕事に中止を伝えて待つ（bcp の子を置き去りにしない）
+    if not backend.shutdown(30):
+        print("処理が 30 秒で止まりませんでした", file=sys.stderr)
     del engine  # backend より先に消す（逆だと、残った画面が null の backend を読んで警告を出す）
     if smoke:
         print(f"smoke: QML の警告 {len(warnings)} 件")

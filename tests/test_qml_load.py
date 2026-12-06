@@ -118,7 +118,8 @@ def _load(qtbot, backend):
 
 
 def _call(obj, method, *args):
-    return QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"), *[Q_ARG("QVariant", a) for a in args])
+    got = QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"), *[Q_ARG("QVariant", a) for a in args])
+    return got.toVariant() if hasattr(got, "toVariant") else got
 
 
 def _logged(backend):
@@ -182,7 +183,9 @@ def test_run_without_ops_warns(qtbot):
 def test_progress_finished_and_cancel(qtbot):
     backend = FakeBackend()
     _, root = _load(qtbot, backend)
+    _call(root, "runSelected", False)  # start が True を返したので実行中（runActive）
     backend.set_running(True)
+    assert _find(root, "stopButton").property("visible") is True
     backend.progress.emit(2, 5, "反映 D.dbo.T")
     assert root.property("done") == 2 and root.property("total") == 5
     assert root.property("current") == "反映 D.dbo.T"
@@ -195,6 +198,74 @@ def test_progress_finished_and_cancel(qtbot):
     backend.set_running(False)
     backend.finished.emit(1, 1, 0, 5, True)
     assert root.property("cancelRequested") is False
+    assert root.property("runActive") is False
+
+
+def test_preview_hides_stop_and_progress(qtbot):
+    # 対象の確認は止められないので、中止のボタンも進み具合も出さない
+    backend = FakeBackend()
+    _, root = _load(qtbot, backend)
+    _find(root, "previewButton").clicked.emit()
+    backend.set_running(True)
+    assert _find(root, "stopButton").property("visible") is False
+    assert _find(root, "runButton").property("visible") is False
+
+
+def _items_under(item):
+    from PySide6.QtQuick import QQuickItem
+    stack, out = [item], []
+    while stack:
+        it = stack.pop()
+        out.append(it)
+        stack.extend(it.childItems())
+    return out
+
+
+def test_preview_rows_show_warning_badges(qtbot, qtlog):
+    backend = FakeBackend()
+    _, root = _load(qtbot, backend)
+    item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
+            "columnsDiffer": True, "large": True, "missingPrincipals": ["role_read", "u1"], "error": ""}
+    bad = {"src": "SRC : D.dbo.v", "dst": "DST : D.dbo.v", "kind": "ビュー", "rows": -1, "diff": "",
+           "columnsDiffer": False, "large": False, "missingPrincipals": [], "error": "接続できません"}
+    plain = dict(bad, error="", diff="同じ")
+    backend.previewReady.emit({"ok": True, "error": "", "items": [item, bad, plain]})
+    dialog = _find(root, "previewDialog")
+    qtbot.wait(100)
+    items = _items_under(dialog.property("contentItem"))
+    texts = [i.property("text") for i in items if type(i).__name__ != "QQuickText" and i.property("text") is not None]
+    for want in ("列が違う", "大きい表", "移行先に無い権限の相手 2 件", "エラー", "エラー 1"):
+        assert want in texts, want
+    assert any(i.property("text") == "接続できません" and i.property("visible") for i in items)
+    heights = sorted(i.property("height") for i in items if i.property("notes") is not None)
+    assert heights == [36, 58, 58]
+    assert [r.message for r in qtlog.records if r.type in BAD] == []
+
+
+def test_close_while_running_cancels_then_closes(qtbot):
+    backend = FakeBackend()
+    _, root = _load(qtbot, backend)
+    _call(root, "runSelected", False)
+    backend.set_running(True)
+    root.close()
+    assert root.property("visible") is True
+    assert ("cancel",) in backend.calls
+    assert ("WARN", "処理中のため、止めてから閉じます") in _logged(backend)
+    root.close()  # もう一度押しても、ログも中止も重ねない
+    assert _logged(backend).count(("WARN", "処理中のため、止めてから閉じます")) == 1
+    backend.set_running(False)
+    qtbot.waitUntil(lambda: root.property("visible") is False, timeout=2000)
+
+
+def test_blank_row_prefills_db_with_brackets(qtbot):
+    _, root = _load(qtbot, FakeBackend())
+    _call(root, "addRow", ["[My.DB].[dbo].[t]", "", False])
+    _call(root, "addBlankRow")
+    rows = _call(root, "rowList")
+    assert rows[-1] == ["[My.DB].", "", False]
+    _call(root, "addRow", ["Sales.dbo.t", "", False])
+    _call(root, "addBlankRow")
+    assert _call(root, "rowList")[-1] == ["Sales.", "", False]
 
 
 def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):

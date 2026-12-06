@@ -230,6 +230,33 @@ def test_bridge_cancel_sets_event(qtbot, bridge, stub_resolve, monkeypatch):
     assert blocker.args[-1] is True
 
 
+def test_bridge_shutdown_cancels_and_joins(qtbot, bridge, stub_resolve, monkeypatch):
+    stub_resolve["targets"] = [_t("Fee")]
+    entered = threading.Event()
+
+    def fake_run(cfg_src, cfg_dst, steps, ops, out_dir, log, progress, cancel):
+        entered.set()
+        cancel.wait(5)
+        return Summary(0, 0, 0, 1, True)
+
+    monkeypatch.setattr(runner, "run", fake_run)
+    assert bridge.shutdown(1) is True  # 仕事が無ければすぐ返る
+    assert _start(bridge) is True
+    assert entered.wait(5)
+    assert bridge.shutdown(5) is True
+    assert not bridge._thread.is_alive()
+
+
+def test_bridge_open_log_folder_uses_current_folder(bridge, tmp_path, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    bridge._logfile._folder = tmp_path / "fallback"  # 書けずに替えたあと
+    bridge.openLogFolder()
+    assert opened and opened[0].rstrip("/").endswith("fallback")
+    assert (tmp_path / "fallback").is_dir()
+
+
 def test_bridge_start_asks_before_large_tables(qtbot, bridge, stub_resolve, monkeypatch, logs):
     stub_resolve["targets"] = [_t("Big", rows=101), _t("Small", rows=100), _t("v_X", "ビュー")]
     ran = []

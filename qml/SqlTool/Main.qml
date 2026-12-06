@@ -53,13 +53,27 @@ ApplicationWindow {
             return inner.indexOf(".") >= 0 ? m : inner.replace(/\]\]/g, "]")
         }).trim()
     }
+    // 名前の先頭（DB）。角かっこの外の最初の点までを返す（[My.DB].dbo.t なら [My.DB]）。点が無ければ ""
+    function dbPart(s) {
+        var inBracket = false
+        for (var i = 0; i < s.length; i++) {
+            var c = s[i]
+            if (c === "[" && !inBracket) inBracket = true
+            else if (c === "]" && inBracket) {
+                if (s[i + 1] === "]") i++
+                else inBracket = false
+            } else if (c === "." && !inBracket) return i > 0 ? s.substring(0, i) : ""
+        }
+        return ""
+    }
     function addRow(r) {
         targets.append({ srcName: unbracket(r[0]), dstName: unbracket(r[1]), prefix: r[2] === true })
         targets.revision++
     }
     function addBlankRow() {
         var last = targets.count > 0 ? targets.get(targets.count - 1) : null
-        var db = last && last.srcName.indexOf(".") > 0 ? last.srcName.split(".")[0] + "." : ""
+        var head = last ? dbPart(last.srcName) : ""
+        var db = head ? head + "." : ""
         addRow([db, "", false])
         rowView.positionViewAtEnd()
     }
@@ -88,6 +102,23 @@ ApplicationWindow {
     property int ngCount: 0
     property string current: ""
     property var lastRun: null
+    property bool runActive: false     // 実行（start）が走っている。対象の確認の間は偽（中止も進み具合も出さない）
+    property bool closeWhenIdle: false // 処理中に閉じるを押された。止まったら閉じる
+
+    onClosing: (close) => {
+        if (!backend.running) return
+        close.accepted = false
+        if (closeWhenIdle) return
+        closeWhenIdle = true
+        cancelRequested = true
+        log("WARN", "処理中のため、止めてから閉じます")
+        backend.cancel()
+    }
+    onRunningChanged: {
+        if (running) return
+        runActive = false
+        if (closeWhenIdle) Qt.callLater(win.close)
+    }
 
     function runSelected(confirmLarge) {
         if (!anyOp) { log("WARN", "操作を 1 つ以上選んでください"); return }
@@ -103,7 +134,7 @@ ApplicationWindow {
     function startRun(confirmLarge) {
         var r = lastRun
         cancelRequested = false; done = 0; total = 0; ngCount = 0; current = ""
-        backend.start(r.src, r.dst, r.rows, r.ops, r.out, confirmLarge)
+        runActive = backend.start(r.src, r.dst, r.rows, r.ops, r.out, confirmLarge)
     }
 
     Connections {
@@ -169,7 +200,7 @@ ApplicationWindow {
             Item { Layout.fillWidth: true }
             // 実行中：進み具合
             ColumnLayout {
-                visible: win.running
+                visible: win.running && win.runActive
                 spacing: 4
                 Layout.preferredWidth: 360
                 Text {
@@ -194,11 +225,13 @@ ApplicationWindow {
                 }
             }
             Text {
-                visible: !win.running
-                text: !win.anyOp ? "操作を選んでください" : (win.danger ? "本番が変わります" : "")
-                color: win.danger ? Theme.destructive : Theme.mutedForeground
+                visible: !win.runActive
+                text: win.running ? "対象を確かめています…"
+                                  : (!win.anyOp ? "操作を選んでください" : (win.danger ? "本番が変わります" : ""))
+                readonly property bool alert: win.danger && !win.running
+                color: alert ? Theme.destructive : Theme.mutedForeground
                 font.pixelSize: Theme.font13
-                font.weight: win.danger ? Font.DemiBold : Font.Normal
+                font.weight: alert ? Font.DemiBold : Font.Normal
             }
             UiButton {
                 objectName: "previewButton"
@@ -222,7 +255,7 @@ ApplicationWindow {
             }
             UiButton {
                 objectName: "stopButton"
-                visible: win.running
+                visible: win.running && win.runActive
                 size: "lg"
                 variant: "outline"
                 iconName: "x"

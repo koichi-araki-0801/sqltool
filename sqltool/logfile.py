@@ -12,6 +12,11 @@ class LogFile:
         self._lock = threading.Lock()
         self._started = False
 
+    @property
+    def folder(self) -> Path:
+        """今書いている場所（書けずに LOCALAPPDATA へ替えたあとはそちら）。"""
+        return self._folder
+
     def _append(self, line: str) -> None:
         self._folder.mkdir(parents=True, exist_ok=True)
         path = self._folder / f"{datetime.now():%Y%m%d}.log"

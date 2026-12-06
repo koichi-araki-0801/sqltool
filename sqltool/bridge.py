@@ -43,6 +43,7 @@ class Bridge(QObject):
         self._running = False
         self._cancel = threading.Event()
         self._diffs: list[list[str]] = []
+        self._thread: threading.Thread | None = None
         self._config_error = ""
         try:
             self._cfg = load_config(Path(config_path))
@@ -89,7 +90,15 @@ class Bridge(QObject):
 
     def _log_from_worker(self, kind: str, msg: str) -> None:
         self._logfile.write(kind, msg)
-        self._logQ.emit(kind, msg)
+        self._emit_safely(self._logQ, kind, msg)
+
+    @staticmethod
+    def _emit_safely(signal, *args) -> None:
+        """終わるときに Bridge が先に消えていても、仕事のスレッドを例外で落とさない。"""
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            pass
 
     # ---- 小物 ----
     @Slot(QUrl, result=str)
@@ -102,8 +111,9 @@ class Bridge(QObject):
 
     @Slot()
     def openLogFolder(self) -> None:
-        self._log_dir.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._log_dir)))
+        folder = self._logfile.folder  # 書けずに替えたあとは替えた先
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     @Slot(QUrl, "QVariantList", result="QVariantMap")
     def saveExcel(self, url: QUrl, rows):
@@ -148,9 +158,10 @@ class Bridge(QObject):
             except Exception as e:  # noqa: BLE001 - 仕事の外の失敗も画面に出す
                 self._log_from_worker("ERROR", f"処理に失敗しました：{e}")
                 result = None
-            self._doneQ.emit(kind, result)
+            self._emit_safely(self._doneQ, kind, result)
 
-        threading.Thread(target=body, name=f"sqltool-{kind}", daemon=True).start()
+        self._thread = threading.Thread(target=body, name=f"sqltool-{kind}", daemon=True)
+        self._thread.start()
 
     @Slot(int, int, "QVariantList", result=bool)
     def preview(self, src_index: int, dst_index: int, rows) -> bool:
@@ -181,12 +192,22 @@ class Bridge(QObject):
         limit = self._cfg.large_table_rows
         self._cancel = cancel = threading.Event()
         self._spawn("start", lambda: jobs.start(self._connect, src, dst, raw, o, out, limit, bool(confirm_large),
-                                                self._log_from_worker, self._progressQ.emit, cancel))
+                                                self._log_from_worker,
+                                                lambda *a: self._emit_safely(self._progressQ, *a), cancel))
         return True
 
     @Slot()
     def cancel(self) -> None:
         self._cancel.set()
+
+    def shutdown(self, timeout: float = 30.0) -> bool:
+        """終わるときの安全網。走っている仕事に中止を伝え、timeout 秒まで待つ。止まれば True。"""
+        self._cancel.set()
+        t = self._thread
+        if t is None or not t.is_alive():
+            return True
+        t.join(timeout)
+        return not t.is_alive()
 
     def _on_done(self, kind: str, result) -> None:
         """画面のスレッドで。running を下ろしてから結果の合図を出す。"""
