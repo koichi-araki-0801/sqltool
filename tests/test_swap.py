@@ -1,0 +1,148 @@
+import threading
+from pathlib import Path
+
+import pytest
+
+from sqltool import catalog, swap
+from sqltool.names import ObjName
+from sqltool.rows import TargetRow
+
+
+def test_temp_name_safe():
+    n = swap.temp_name(ObjName("D", "dbo", "顧客 x;--"))
+    assert n.startswith("##swap_")
+    assert n.replace("#", "").replace("_", "").isalnum()
+    assert n.isascii()
+
+
+def test_expected_count():
+    assert swap.expected_count(True, 3, 10) == 10
+    assert swap.expected_count(False, 3, 10) == 13
+
+
+def test_columns_differ():
+    assert not swap.columns_differ(["a", "b"], ["a", "b"])
+    assert swap.columns_differ(["a", "b"], ["b", "a"])
+    assert swap.columns_differ(["a"], ["a", "b"])
+    assert swap.columns_differ(["a"], ["A2"])
+
+
+def _target(src_conn, name):
+    ts, errs = catalog.resolve(src_conn, [TargetRow(f"SqltoolA.dbo.{name}", "", False)])
+    assert not errs
+    return ts[0]
+
+
+def _count(conn, table):
+    return conn.cursor().execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def _temps(conn):
+    return conn.cursor().execute("SELECT COUNT(*) FROM tempdb.sys.tables WHERE name LIKE '##swap[_]%'").fetchone()[0]
+
+
+@pytest.fixture
+def run(src_server, dst_server, src_conn, dst_conn, tmp_path):
+    def go(name, delete=True, dry_run=False, cancel=None):
+        t = _target(src_conn, name)
+        return swap.swap_table(src_server, dst_server, t, tmp_path, delete, dry_run, cancel or threading.Event())
+    return go
+
+
+@pytest.mark.db
+def test_swap_replaces_rows(run, dst_conn):
+    out = run("Fee")
+    assert out.status == "ok", out.messages
+    c = dst_conn("SqltoolA")
+    assert _count(c, "dbo.Fee") == 10
+    ids = [r[0] for r in c.cursor().execute("SELECT FeeId FROM dbo.Fee ORDER BY FeeId")]
+    assert ids == list(range(1, 11))
+    assert _temps(c) == 0
+
+
+@pytest.mark.db
+def test_swap_append_only(run, dst_conn):
+    c = dst_conn("SqltoolA")
+    cur = c.cursor()
+    cur.execute("DELETE FROM dbo.Fee")
+    cur.execute("SET IDENTITY_INSERT dbo.Fee ON")
+    cur.execute("INSERT INTO dbo.Fee (FeeId, Amount, Note) VALUES (101,1,N'x'),(102,2,N'y'),(103,3,N'z')")
+    cur.execute("SET IDENTITY_INSERT dbo.Fee OFF")
+    c.commit()
+    out = run("Fee", delete=False)
+    assert out.status == "ok", out.messages
+    assert _count(c, "dbo.Fee") == 13
+
+
+@pytest.mark.db
+def test_swap_dry_run_keeps_rows(run, dst_conn, tmp_path):
+    out = run("Fee", dry_run=True)
+    assert out.status == "ok", out.messages
+    assert any(k == "DRY" for k, _ in out.messages)
+    c = dst_conn("SqltoolA")
+    assert _count(c, "dbo.Fee") == 3
+    assert (tmp_path / "backup" / "SqltoolA.dbo.Fee.bcp").exists()
+    assert _temps(c) == 0
+
+
+@pytest.mark.db
+def test_swap_fk_error_rolls_back(run, dst_conn):
+    c = dst_conn("SqltoolA")
+    c.cursor().execute("INSERT INTO dbo.Fee_Detail VALUES (1, 1)")
+    c.commit()
+    out = run("Fee")
+    assert out.status == "error"
+    assert "ROLLBACK" in out.messages[-1][1]
+    assert _count(c, "dbo.Fee") == 3
+    assert _temps(c) == 0
+
+
+@pytest.mark.db
+def test_swap_column_mismatch(run, dst_conn):
+    out = run("Price")
+    assert out.status == "error"
+    assert out.messages[-1][1] == "SqltoolA.dbo.Price：移行元と列が違うため入替しません"
+
+
+@pytest.mark.db
+def test_swap_japanese_table(run, dst_conn, tmp_path):
+    out = run("顧客")
+    assert out.status == "ok", out.messages
+    c = dst_conn("SqltoolA")
+    assert _count(c, "dbo.顧客") == 3
+    assert (tmp_path / "backup" / "SqltoolA.dbo.顧客.bcp").exists()
+
+
+@pytest.mark.db
+def test_swap_cancel_before_start(run, dst_conn):
+    ev = threading.Event()
+    ev.set()
+    out = run("Fee", cancel=ev)
+    assert out.status == "error"
+    assert "中止しました（ROLLBACK 済み）" in out.messages[-1][1]
+    c = dst_conn("SqltoolA")
+    assert _count(c, "dbo.Fee") == 3
+    assert _temps(c) == 0
+
+
+@pytest.mark.db
+def test_swap_cancel_during_bcp_in_drops_temp(run, dst_conn, monkeypatch):
+    import tempfile
+    ev = threading.Event()
+    real = swap.bcp.run
+    calls = []
+
+    def fake(cmd, cancel):
+        calls.append(cmd[2])
+        if cmd[2] == "in":
+            ev.set()  # 一時表を作った後、bcp in の直前に中止
+        return real(cmd, cancel)
+
+    monkeypatch.setattr(swap.bcp, "run", fake)
+    out = run("Fee", cancel=ev)
+    assert calls == ["out", "out", "in"]
+    assert out.status == "error" and "中止しました" in out.messages[-1][1]
+    c = dst_conn("SqltoolA")
+    assert _count(c, "dbo.Fee") == 3
+    assert _temps(c) == 0
+    assert not list(Path(tempfile.gettempdir()).glob("sqltool_swap_*"))
