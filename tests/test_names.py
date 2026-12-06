@@ -38,3 +38,17 @@ def test_three_part_and_file_stem():
     assert o.file_stem() == "売上DB.dbo.顧客_一覧"
     assert o.two_part() == "[dbo].[顧客:一覧]"
     assert o.display() == "売上DB.dbo.顧客:一覧"
+
+@pytest.mark.parametrize("s", ["[a.dbo.t", "a.b.c.d", ".dbo.t", "db.[].t", "db.dbo.[]", "[]"])
+def test_parse_rejects_malformed(s):
+    with pytest.raises(ValueError, match="DB.スキーマ.オブジェクト"):
+        parse_name(s)
+
+def test_parse_strips_unbracketed_whitespace():
+    assert parse_name("  TrustDB . dbo . t ") == ObjName("TrustDB", "dbo", "t")
+
+def test_parse_keeps_bracketed_whitespace():
+    assert parse_name("[ x ].dbo.t") == ObjName(" x ", "dbo", "t")
+
+def test_unbracket_escaped_bracket():
+    assert unbracket("[a]]b].[dbo]") == "a]b.dbo"
