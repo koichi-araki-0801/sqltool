@@ -54,13 +54,13 @@ def _type_sql(r) -> str:
 
 
 _COLUMNS = """
-SELECT c.column_id, c.name, bt.name AS type_name, c.max_length, c.precision, c.scale, c.is_nullable,
+SELECT c.column_id, c.name, COALESCE(bt.name, t.name) AS type_name, c.max_length, c.precision, c.scale, c.is_nullable,
        c.collation_name, c.is_identity, CONVERT(nvarchar(40), ic.seed_value) AS seed,
        CONVERT(nvarchar(40), ic.increment_value) AS inc, cc.definition AS comp_def, cc.is_persisted,
        dc.name AS df_name, dc.definition AS df_def, CONVERT(nvarchar(256), DATABASEPROPERTYEX(DB_NAME(), 'Collation')) AS db_coll
 FROM sys.columns c
 JOIN sys.types t ON t.user_type_id = c.user_type_id
-JOIN sys.types bt ON bt.user_type_id = t.system_type_id
+LEFT JOIN sys.types bt ON bt.user_type_id = t.system_type_id
 LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id
 LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
 LEFT JOIN sys.default_constraints dc ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
@@ -69,7 +69,7 @@ WHERE c.object_id = ? ORDER BY c.column_id
 
 _INDEXES = """
 SELECT i.index_id, i.name, i.type, i.is_unique, i.is_primary_key, i.is_unique_constraint, i.filter_definition
-FROM sys.indexes i WHERE i.object_id = ? AND i.type > 0 ORDER BY i.index_id
+FROM sys.indexes i WHERE i.object_id = ? AND i.type > 0 AND i.is_hypothetical = 0 ORDER BY i.index_id
 """
 
 _INDEX_COLS = """
@@ -106,6 +106,9 @@ def table_ddl(conn, t: Target) -> str:
     for r in cur.execute(_INDEX_COLS, t.object_id).fetchall():
         (incl if r.is_included_column else keys).setdefault(r.index_id, []).append((r.name, r.is_descending_key))
     body = ["    " + _column_sql(r) for r in cols]
+    total = cur.execute("SELECT COUNT(*) FROM sys.columns WHERE object_id = ?", t.object_id).fetchone()[0]
+    if len(body) != total:
+        raise ScriptError(f"{t.src.display()}：列の定義を組み立てられません")
     after: list[str] = []
     tbl = t.dst.two_part()
     for ix in cur.execute(_INDEXES, t.object_id).fetchall():
@@ -153,8 +156,18 @@ def grant_sql(p: Permission, obj_two_part: str) -> str:
 
 
 def script_for(conn, t: Target) -> str:
-    defn = table_ddl(conn, t) if t.kind == "表" else module_definition(conn, t)
-    text = f"USE {quote(t.dst.db)};\nGO\n{defn}\nGO\n"
+    text = f"USE {quote(t.dst.db)};\nGO\n"
+    if t.kind == "表":
+        defn = table_ddl(conn, t)
+    else:
+        defn = module_definition(conn, t)
+        r = conn.cursor().execute(
+            "SELECT uses_ansi_nulls, uses_quoted_identifier FROM sys.sql_modules WHERE object_id = ?",
+            t.object_id).fetchone()
+        if r:
+            nulls, quoted = ("ON" if v else "OFF" for v in r)
+            text += f"SET ANSI_NULLS {nulls};\nGO\nSET QUOTED_IDENTIFIER {quoted};\nGO\n"
+    text += f"{defn}\nGO\n"
     perms = permissions(conn, t)
     if perms:
         text += "\n".join(grant_sql(p, t.dst.two_part()) for p in perms) + "\nGO\n"

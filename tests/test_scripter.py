@@ -167,7 +167,7 @@ def test_script_for_module_with_grants(src_conn):
     c = src_conn("SqltoolA")
     t = _target(c, "v_Fee", ObjName("SqltoolB", "dbo", "v_Fee2"))
     text = scripter.script_for(c, t)
-    assert text.startswith("USE [SqltoolB];\nGO\nCREATE OR ALTER VIEW [dbo].[v_Fee2]")
+    assert text.startswith("USE [SqltoolB];\nGO\nSET ANSI_NULLS ON;\nGO\nSET QUOTED_IDENTIFIER ON;\nGO\nCREATE OR ALTER VIEW [dbo].[v_Fee2]")
     assert "\r\n" not in text.split("\nGO\n")[0]
     assert text.endswith("\nGO\nGRANT SELECT ON [dbo].[v_Fee2] TO [role_read];\nGO\n")
     assert scripter.script_for(c, _target(c, "Price")).endswith(");\nGO\n")
@@ -184,3 +184,36 @@ def test_extract_japanese_name(src_conn, tmp_path):
     text = raw.decode("utf-8-sig")
     assert "顧客ID" in text and "顧客" in text
     assert not re.search(r"\r\r", text)
+
+
+@pytest.mark.db
+def test_table_ddl_keeps_clr_columns(src_conn, dst_conn):
+    sc = src_conn("SqltoolA")
+    sc.cursor().execute("CREATE TABLE dbo.Clr (id int NOT NULL, h hierarchyid NULL, g geography NULL);")
+    sc.commit()
+    t = _target(sc, "Clr", ObjName("SqltoolEmpty", "dbo", "Clr"))
+    dc = dst_conn("SqltoolEmpty")
+    for b in _batches(scripter.script_for(sc, t)):
+        dc.cursor().execute(b)
+    dc.commit()
+    q = ("SELECT c.name, ty.name FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
+         "WHERE c.object_id = OBJECT_ID(N'dbo.Clr') ORDER BY c.column_id")
+    got = [tuple(r) for r in dc.cursor().execute(q).fetchall()]
+    assert got == [tuple(r) for r in sc.cursor().execute(q).fetchall()]
+    assert [n for n, _ in got] == ["id", "h", "g"]
+
+
+@pytest.mark.db
+def test_module_keeps_set_options(src_conn, dst_conn):
+    sc = src_conn("SqltoolA")
+    sc.cursor().execute(
+        "SET QUOTED_IDENTIFIER OFF; EXEC(N'CREATE PROCEDURE dbo.usp_Q AS SELECT \"abc\" AS v;');")
+    sc.commit()
+    t = _target(sc, "usp_Q", ObjName("SqltoolEmpty", "dbo", "usp_Q"))
+    text = scripter.script_for(sc, t)
+    assert "SET QUOTED_IDENTIFIER OFF;" in text
+    dc = dst_conn("SqltoolEmpty")
+    for b in _batches(text):
+        dc.cursor().execute(b)
+    dc.commit()
+    assert dc.cursor().execute("EXEC dbo.usp_Q").fetchone()[0] == "abc"
