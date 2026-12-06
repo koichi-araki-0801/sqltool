@@ -155,8 +155,9 @@ def grant_sql(p: Permission, obj_two_part: str) -> str:
     return f"{verb} {p.permission} ON {obj_two_part}{cols} TO {quote(p.grantee)}{tail};"
 
 
-def script_for(conn, t: Target) -> str:
-    text = f"USE {quote(t.dst.db)};\nGO\n"
+def definition_script(conn, t: Target) -> str:
+    """定義の部分（モジュールなら先頭の SET 文つき）。USE と権限は含めない。"""
+    text = ""
     if t.kind == "表":
         defn = table_ddl(conn, t)
     else:
@@ -167,11 +168,18 @@ def script_for(conn, t: Target) -> str:
         if r:
             nulls, quoted = ("ON" if v else "OFF" for v in r)
             text += f"SET ANSI_NULLS {nulls};\nGO\nSET QUOTED_IDENTIFIER {quoted};\nGO\n"
-    text += f"{defn}\nGO\n"
-    perms = permissions(conn, t)
-    if perms:
-        text += "\n".join(grant_sql(p, t.dst.two_part()) for p in perms) + "\nGO\n"
-    return text
+    return text + f"{defn}\nGO\n"
+
+
+def grants_script(perms: list[Permission], obj_two_part: str) -> str:
+    if not perms:
+        return ""
+    return "\n".join(grant_sql(p, obj_two_part) for p in perms) + "\nGO\n"
+
+
+def script_for(conn, t: Target) -> str:
+    return (f"USE {quote(t.dst.db)};\nGO\n" + definition_script(conn, t)
+            + grants_script(permissions(conn, t), t.dst.two_part()))
 
 
 def write_extract(folder: Path, t: Target, text: str) -> Path:
