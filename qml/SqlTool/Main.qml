@@ -1,4 +1,4 @@
-// 画面の試作（使い捨て）。DB には接続せず、操作のボタンはログに見本の文を出すだけ。
+// 画面。DB の処理は backend（sqltool/bridge.py）が別のスレッドで行い、合図でログ・進み具合・結果を返す。
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
@@ -12,7 +12,7 @@ ApplicationWindow {
     minimumWidth: 900
     minimumHeight: 600
     visible: true
-    title: "SQL 移行ツール（画面の試作）"
+    title: "SQL 移行ツール"
     // 自前ポータルと同じ窓の地（background に muted の 40% を重ねた色）
     color: Qt.tint(Theme.background, Qt.alpha(Theme.muted, 0.4))
 
@@ -22,6 +22,7 @@ ApplicationWindow {
     readonly property bool writes: opApply.checked || opSwap.checked
     readonly property bool danger: dstProd && !dryRun.checked && writes
     readonly property bool anyOp: opExtract.checked || writes
+    readonly property bool configOk: backend.configError === ""
     property string excelName: ""
 
     // 表の 1 行：移行元の名前、移行先の名前（任意）、前方一致。名前は DB を含む 3 部名。サーバーは上で選ぶ
@@ -39,13 +40,18 @@ ApplicationWindow {
         for (var i = 0; i < logs.count; i++) { var l = logs.get(i); s.push(l.ts + " [" + l.kind + "] " + l.msg) }
         return s.join("\n")
     }
-    function log(kind, msg) {
+    // 画面から出すログ。backend がファイルに書き、log の合図で欄に戻ってくる
+    function log(kind, msg) { backend.writeLog(kind, msg) }
+    function appendLog(kind, msg) {
         logs.append({ ts: now(), kind: kind, msg: msg })
         logView.positionViewAtEnd()
     }
-    // SQL Server の角かっこ（[TrustDB].[dbo].[usp_Fee]）を外す。]] は ] に戻す
+    // SQL Server の角かっこ（[TrustDB].[dbo].[usp_Fee]）を外す。]] は ] に戻す。
+    // 点を含む部分（[My.DB]）は外すと分け方が変わるので、角かっこのまま残す（実行のときに backend が分ける）
     function unbracket(s) {
-        return (s || "").replace(/\[((?:[^\]]|\]\])*)\]/g, function (_, inner) { return inner.replace(/\]\]/g, "]") }).trim()
+        return (s || "").replace(/\[((?:[^\]]|\]\])*)\]/g, function (m, inner) {
+            return inner.indexOf(".") >= 0 ? m : inner.replace(/\]\]/g, "]")
+        }).trim()
     }
     function addRow(r) {
         targets.append({ srcName: unbracket(r[0]), dstName: unbracket(r[1]), prefix: r[2] === true })
@@ -57,24 +63,9 @@ ApplicationWindow {
         addRow([db, "", false])
         rowView.positionViewAtEnd()
     }
-    function resolveTargets(quiet) {
+    function rowList() {
         var out = []
-        for (var i = 0; i < targets.count; i++) {
-            var r0 = targets.get(i)
-            var r = { srcName: unbracket(r0.srcName), dstName: unbracket(r0.dstName), prefix: r0.prefix }
-            if (!(r.srcName || r.dstName)) continue
-            var no = (i + 1) + " 行目"
-            if (!r.srcName) { log("ERROR", no + "：移行元の名前を入れてください（移行先は省略できます）"); return null }
-            if (r.srcName.split(".").length < 2 || (r.dstName && r.dstName.split(".").length < 2)) {
-                log("ERROR", no + "：名前は DB.スキーマ.オブジェクト（スキーマを省くなら DB..オブジェクト）で書いてください"); return null
-            }
-            var names = r.prefix ? [r.srcName + "_A", r.srcName + "_B"] : [r.srcName]  // 前方一致は見本
-            for (var j = 0; j < names.length; j++) {
-                var dname = r.prefix || !r.dstName ? names[j] : r.dstName
-                out.push({ srcObj: names[j], dstObj: dname, src: srcPicker.server + " : " + names[j], dst: dstPicker.server + " : " + dname })
-            }
-        }
-        if (out.length === 0) { log("WARN", "対象がありません"); return null }
+        for (var i = 0; i < targets.count; i++) { var r = targets.get(i); out.push([r.srcName, r.dstName, r.prefix]) }
         return out
     }
     property var pending: null
@@ -84,132 +75,60 @@ ApplicationWindow {
     }
     function prodServerName() { return dstPicker.server }
 
-    // ---- 対象の確認（見本のデータ）----
-    // 本物では、移行元のカタログから前方一致で探し、移行先の定義と比べる
-    function kindOf(name) {
-        var o = name.split(".").pop().toLowerCase()
-        return o.indexOf("v_") === 0 ? "ビュー" : o.indexOf("usp_") === 0 ? "プロシージャ" : o.indexOf("fn_") === 0 ? "関数" : "表"
-    }
-    function previewTargets() {
-        var ts = resolveTargets(true)
-        if (!ts) return null
-        var diffs = ["違う", "同じ", "新規"]
-        for (var i = 0; i < ts.length; i++) {
-            ts[i].kind = kindOf(ts[i].srcObj)
-            ts[i].rows = ts[i].kind === "表" ? (1204 + i * 3171) : -1
-            ts[i].diff = diffs[i % 3]
-        }
-        return ts
-    }
+    // ---- 対象の確認（backend が移行元のカタログから探し、移行先の定義と比べる。結果は previewReady）----
     function openPreview() {
-        var ts = previewTargets()
-        if (!ts) return
-        previewDialog.items = ts
-        previewDialog.open()
-        log("INFO", "対象の確認：" + ts.length + " 件")
+        backend.preview(srcPicker.currentIndex, dstPicker.currentIndex, rowList())
     }
 
     // ---- 実行（オブジェクトごとに 1 手順。失敗しても次へ進む）----
-    property bool running: false
+    readonly property bool running: backend.running
     property bool cancelRequested: false
-    property var queue: []
     property int done: 0
-    property int okCount: 0
+    property int total: 0
     property int ngCount: 0
-    property int skipCount: 0
     property string current: ""
-    property string runFolder: ""
+    property var lastRun: null
 
-    function runSelected() {
-        var ts = previewTargets()
-        if (!ts) return
-        var steps = []
-        if (opExtract.checked) steps.push("スクリプト抽出")
-        if (opApply.checked) steps.push("スクリプト反映")
-        if (opSwap.checked) steps.push("データ入替" + (deleteData.checked ? "（データ削除あり）" : ""))
-        runFolder = outDir.text + "\\" + Qt.formatDateTime(new Date(), "yyyyMMdd_hhmmss")
-        log("INFO", "実行：" + steps.join(" → ") + (dryRun.checked ? "（dry-run）" : "") + "　出力先 " + runFolder)
-        var q = []
-        for (var i = 0; i < ts.length; i++) {
-            if (opExtract.checked) q.push({ op: "抽出", t: ts[i] })
-            if (opApply.checked) q.push({ op: "反映", t: ts[i] })
-            if (opSwap.checked && ts[i].kind === "表") q.push({ op: "入替", t: ts[i] })
-            else if (opSwap.checked) log("WARN", ts[i].srcObj + "：" + ts[i].kind + "のため入替を飛ばします")
+    function runSelected(confirmLarge) {
+        if (!anyOp) { log("WARN", "操作を 1 つ以上選んでください"); return }
+        var rows = rowList()
+        if (rows.length === 0) { log("WARN", "対象がありません"); return }
+        lastRun = {
+            src: srcPicker.currentIndex, dst: dstPicker.currentIndex, rows: rows, out: outDir.text,
+            ops: { extract: opExtract.checked, apply: opApply.checked, swap: opSwap.checked,
+                   delete: opSwap.checked && deleteData.checked, dryRun: dryRun.checked }
         }
-        queue = q; done = 0; okCount = 0; ngCount = 0; skipCount = 0; cancelRequested = false
-        running = true
-        stepTimer.start()
+        startRun(confirmLarge)
     }
-    function stepOne() {
-        if (cancelRequested) { finish("中止しました（処理中のオブジェクトは ROLLBACK 済み）"); return }
-        if (done >= queue.length) { finish("完了"); return }
-        var s = queue[done]
-        var t = s.t
-        var k = dryRun.checked ? "DRY" : "INFO"
-        var end = dryRun.checked ? "ROLLBACK（dry-run）" : "COMMIT"
-        current = t.srcObj + "（" + s.op + "）"
-        // 見本：名前が _B で終わる表の入替は、外部キーで失敗させる
-        if (s.op === "抽出") {
-            log("INFO", "抽出：" + t.src + " → " + runFolder + "\\extract\\" + t.srcObj + ".sql")
-            okCount++
-        } else if (s.op === "反映") {
-            // 同じ定義は常に飛ばす
-            if (t.diff === "同じ") {
-                log("INFO", "反映：" + t.dst + " は移行元と同じ定義のため飛ばしました"); skipCount++
-            } else {
-                // 反映の前は常に、移行先の今の定義を退避する
-                if (t.diff !== "新規") log("INFO", "退避：" + t.dst + " の今の定義 → " + runFolder + "\\backup\\" + t.dstObj + ".sql")
-                log(k, "反映：" + t.src + " の定義 → " + t.dst + "（" + (t.diff === "新規" ? "新規作成" : "置き換え") + "）→ " + end)
-                okCount++
-            }
-        } else if (s.op === "入替") {
-            // 入替の前は常に、移行先の表を退避する
-            log("INFO", "退避：" + t.dst + " を bcp out → " + runFolder + "\\backup\\" + t.dstObj + ".bcp")
-            log(k, t.src + "：bcp out " + t.rows.toLocaleString(Qt.locale("en_US"), "f", 0) + " 行 → ##swap に bcp in")
-            if (/_B$/.test(t.srcObj)) {
-                log("ERROR", t.dst + "：DELETE が外部キー FK_Order_Fee に違反しました → この表だけ ROLLBACK し、次へ進みます")
-                ngCount++
-            } else {
-                log(k, t.dst + "：" + (deleteData.checked ? "DELETE / " : "削除なし / ") + "INSERT " + t.rows.toLocaleString(Qt.locale("en_US"), "f", 0) + " 行 → " + end)
-                log("INFO", t.dst + "：件数の照合 OK（移行元 " + t.rows.toLocaleString(Qt.locale("en_US"), "f", 0) + " 行 = 移行先 " + t.rows.toLocaleString(Qt.locale("en_US"), "f", 0) + " 行）")
-                okCount++
-            }
-        }
-        done++
+    function startRun(confirmLarge) {
+        var r = lastRun
+        cancelRequested = false; done = 0; total = 0; ngCount = 0; current = ""
+        backend.start(r.src, r.dst, r.rows, r.ops, r.out, confirmLarge)
     }
-    function finish(msg) {
-        stepTimer.stop()
-        running = false
-        current = ""
-        var kind = ngCount > 0 ? "WARN" : "INFO"
-        log(kind, msg + "：成功 " + okCount + " ・失敗 " + ngCount + " ・飛ばし " + skipCount + "（全 " + queue.length + " 手順）")
-    }
-    Timer { id: stepTimer; interval: 120; repeat: true; onTriggered: win.stepOne() }
 
-    // 試作の撮影用（--shot）
-    function setDry(v) { dryRun.checked = v }
-    function setMode(i) { inputMode.currentIndex = i }
-    function demo() {
-        dstPicker.currentIndex = 1
-        addRow(["[TrustDB].[dbo].[Fee]", "", true])
-        opExtract.checked = true
-        opApply.checked = true
-        opSwap.checked = true
-        deleteData.checked = true
-        stepTimer.interval = 400
-        runSelected()
-    }
-    function demoPreview() {
-        stepTimer.stop(); running = false
-        openPreview()
-        previewDialog.select(0)
+    Connections {
+        target: backend
+        function onLog(kind, msg) {
+            win.appendLog(kind, msg)
+            if (win.running && kind === "ERROR") win.ngCount++
+        }
+        function onProgress(d, t, c) { win.done = d; win.total = t; win.current = c }
+        function onFinished(ok, error, skip, total, cancelled) { win.cancelRequested = false; win.current = "" }
+        function onPreviewReady(result) {
+            if (!result.ok) return
+            previewDialog.items = result.items
+            previewDialog.open()
+        }
+        function onNeedsLargeConfirm(count, limit) {
+            largeDialog.title = count + " 個の表が " + limit + " 行を超えています。続けますか？"
+            largeDialog.open()
+        }
     }
 
     Component.onCompleted: {
-        addRow(["TrustDB.dbo.usp_Fee", "TrustDB.dbo.usp_Fee_new", false])
-        addRow(["SalesDB.dbo.v_Holding", "", true])
+        addRow(["", "", false])
         log("INFO", "起動しました")
-        if (backend.envError) log("ERROR", backend.envError)
+        if (backend.configError) log("ERROR", backend.configError)
         else log("INFO", "appconfig.json を読みました（移行元 " + backend.sources.length + " 台・移行先 " + backend.targets.length + " 台）")
     }
 
@@ -255,7 +174,7 @@ ApplicationWindow {
                 Layout.preferredWidth: 360
                 Text {
                     Layout.fillWidth: true
-                    text: Math.min(win.done + 1, win.queue.length) + " / " + win.queue.length + "　" + win.current
+                    text: Math.min(win.done + 1, win.total) + " / " + win.total + "　" + win.current
                     color: Theme.foreground
                     font.pixelSize: Theme.font12
                     elide: Text.ElideMiddle
@@ -266,7 +185,7 @@ ApplicationWindow {
                     radius: 3
                     color: Theme.muted
                     Rectangle {
-                        width: parent.width * (win.queue.length ? win.done / win.queue.length : 0)
+                        width: parent.width * (win.total ? win.done / win.total : 0)
                         height: parent.height
                         radius: 3
                         color: win.ngCount > 0 ? Theme.warning : Theme.primary
@@ -282,12 +201,13 @@ ApplicationWindow {
                 font.weight: win.danger ? Font.DemiBold : Font.Normal
             }
             UiButton {
+                objectName: "previewButton"
                 visible: !win.running
                 size: "lg"
                 variant: "outline"
                 iconName: "square-check"
                 text: "対象の確認"
-                enabled: targets.count > 0
+                enabled: targets.count > 0 && win.configOk
                 onClicked: win.openPreview()
             }
             UiButton {
@@ -297,17 +217,22 @@ ApplicationWindow {
                 variant: win.danger ? "destructive" : "default"
                 iconName: "send"
                 text: dryRun.checked ? "dry-run で実行" : "実行"
-                enabled: win.anyOp && targets.count > 0
-                onClicked: win.guarded("選んだ操作", win.runSelected)
+                enabled: win.anyOp && targets.count > 0 && win.configOk
+                onClicked: win.guarded("選んだ操作", function () { win.runSelected(false) })
             }
             UiButton {
+                objectName: "stopButton"
                 visible: win.running
                 size: "lg"
                 variant: "outline"
                 iconName: "x"
                 text: win.cancelRequested ? "中止しています…" : "中止"
                 enabled: !win.cancelRequested
-                onClicked: { win.cancelRequested = true; win.log("WARN", "中止を受け付けました。処理中のオブジェクトを ROLLBACK して止めます") }
+                onClicked: {
+                    win.cancelRequested = true
+                    win.log("WARN", "中止を受け付けました。処理中のオブジェクトを ROLLBACK して止めます")
+                    backend.cancel()
+                }
             }
         }
     }
@@ -590,7 +515,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             spacing: 24
                             enabled: !win.running
-                            UiCheckBox { id: opExtract; text: "スクリプト抽出"; checked: true }
+                            UiCheckBox { id: opExtract; objectName: "opExtract"; text: "スクリプト抽出"; checked: true }
                             UiCheckBox { id: opApply; text: "スクリプト反映" }
                             UiCheckBox { id: opSwap; text: "データ入替" }
                             UiCheckBox {
@@ -677,7 +602,13 @@ ApplicationWindow {
             win.log("INFO", "Excel を読みました：" + r.name + "（" + targets.count + " 行）")
         }
     }
-    PreviewDialog { id: previewDialog }
+    PreviewDialog { id: previewDialog; objectName: "previewDialog" }
+    ConfirmDialog {
+        id: largeDialog
+        objectName: "largeConfirm"
+        onConfirmed: win.startRun(true)
+        onCancelled: win.log("WARN", "選んだ操作を取りやめました")
+    }
     FileDialog {
         id: exportDialog
         title: "Excel に書き出し"

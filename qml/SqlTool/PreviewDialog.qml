@@ -114,32 +114,59 @@ Popup {
                                                            : (row.hovered ? Qt.alpha(Theme.accent, 0.6) : "transparent")
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
                         }
-                        contentItem: RowLayout {
+                        contentItem: ColumnLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 14; anchors.rightMargin: 14
-                            spacing: 10
-                            Text { text: row.modelData.srcObj; color: Theme.foreground; font.family: "Consolas"; font.pixelSize: Theme.font12; elide: Text.ElideMiddle; Layout.preferredWidth: 260; Layout.fillWidth: true }
-                            Text { text: row.modelData.dstObj; color: Theme.foreground; font.family: "Consolas"; font.pixelSize: Theme.font12; elide: Text.ElideMiddle; Layout.preferredWidth: 260; Layout.fillWidth: true }
-                            Text { text: row.modelData.kind; color: Theme.foreground; font.pixelSize: Theme.font12; Layout.preferredWidth: 90; Layout.fillWidth: true }
-                            Text { text: root.fmt(row.modelData.rows); color: Theme.foreground; font.pixelSize: Theme.font12; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 80; Layout.fillWidth: true; rightPadding: 16 }
-                            Item {
-                                Layout.preferredWidth: 110; Layout.fillWidth: true; implicitHeight: 22
-                                UiBadge {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: row.modelData.diff
-                                    variant: row.modelData.diff === "違う" ? "warning" : row.modelData.diff === "新規" ? "default" : "outline"
+                            spacing: 0
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 36
+                                spacing: 10
+                                Text { text: row.modelData.src; color: Theme.foreground; font.family: "Consolas"; font.pixelSize: Theme.font12; elide: Text.ElideMiddle; Layout.preferredWidth: 260; Layout.fillWidth: true }
+                                Text { text: row.modelData.dst; color: Theme.foreground; font.family: "Consolas"; font.pixelSize: Theme.font12; elide: Text.ElideMiddle; Layout.preferredWidth: 260; Layout.fillWidth: true }
+                                Text { text: row.modelData.kind; color: Theme.foreground; font.pixelSize: Theme.font12; Layout.preferredWidth: 90; Layout.fillWidth: true }
+                                Text { text: root.fmt(row.modelData.rows); color: Theme.foreground; font.pixelSize: Theme.font12; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 80; Layout.fillWidth: true; rightPadding: 16 }
+                                Item {
+                                    Layout.preferredWidth: 110; Layout.fillWidth: true; implicitHeight: 22
+                                    UiBadge {
+                                        visible: row.modelData.diff !== ""
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: row.modelData.diff
+                                        variant: row.modelData.diff === "違う" ? "warning" : row.modelData.diff === "新規" ? "default" : "outline"
+                                    }
                                 }
                             }
+                            // 注意の印（列が違う・大きい表・移行先に無い権限の相手・エラー）。あるときだけ 2 段目に出す
+                            RowLayout {
+                                visible: (row.notes || []).length > 0
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 22
+                                spacing: 6
+                                Repeater {
+                                    model: row.notes
+                                    UiBadge { required property var modelData; text: modelData.t; variant: modelData.v }
+                                }
+                                Text {
+                                    visible: text !== ""
+                                    text: row.modelData && row.modelData.error ? row.modelData.error : ""
+                                    color: Theme.destructive
+                                    font.pixelSize: Theme.font12
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Item { Layout.fillWidth: !(row.modelData && row.modelData.error) }
+                            }
+                            Item { Layout.fillHeight: true }
                         }
                     }
                 }
             }
         }
 
-        // 差分（行を選ぶと出る。見本の内容）
+        // 差分（行を選ぶと出る。backend が対象の確認のときに作っておいた行）
         Text {
             text: root.selected < 0 ? "行を選ぶと、移行先との差分を表示します"
-                                    : "差分：" + root.items[root.selected].dstObj + "（− 移行先の今の定義 / ＋ 移行元の定義）"
+                                    : "差分：" + root.items[root.selected].dst + "（− 移行先の今の定義 / ＋ 移行元の定義）"
             color: Theme.mutedForeground
             font.pixelSize: Theme.font12
         }
@@ -154,7 +181,7 @@ Popup {
                 anchors.fill: parent
                 anchors.margins: 8
                 clip: true
-                model: root.selected < 0 ? [] : diffLines(root.items[root.selected])
+                model: root.selected < 0 ? [] : backend.diffLines(root.selected)
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Rectangle {
                     required property var modelData
@@ -176,12 +203,5 @@ Popup {
             Item { Layout.fillWidth: true }
             UiButton { variant: "outline"; size: "sm"; text: "閉じる"; onClicked: root.close() }
         }
-    }
-
-    function diffLines(it) {
-        if (it.diff === "同じ") return ["  （差分はありません）"]
-        if (it.diff === "新規") return ["+ CREATE OR ALTER PROCEDURE dbo.usp_Fee_A", "+ AS", "+ BEGIN", "+     SELECT FeeId, Amount FROM dbo.Fee;", "+ END"]
-        if (it.kind === "表") return ["  CREATE TABLE dbo.Fee (", "      FeeId int IDENTITY(1,1) NOT NULL,", "-     Amount decimal(12,2) NOT NULL,", "+     Amount decimal(15,2) NOT NULL,", "+     Note nvarchar(200) NULL,", "      CONSTRAINT PK_Fee PRIMARY KEY (FeeId)", "  );"]
-        return ["  CREATE OR ALTER PROCEDURE dbo.usp_Fee", "  AS", "  BEGIN", "-     SELECT FeeId, Amount FROM dbo.Fee;", "+     SELECT FeeId, Amount, Note FROM dbo.Fee", "+     WHERE Amount > 0;", "  END"]
     }
 }

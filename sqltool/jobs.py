@@ -1,0 +1,189 @@
+"""画面から頼まれる 2 つの仕事（対象の確認・実行）。Qt に頼らず、別のスレッドで呼ばれる。
+
+ログは log(kind, msg) で返す。接続は connect(server, database) で作り、仕事の終わりに閉じる。
+"""
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from sqltool import apply, catalog, runner, scripter, sqltext, swap
+from sqltool.catalog import Target
+from sqltool.config import Server
+from sqltool.rows import TargetRow, validate
+
+Log = Callable[[str, str], None]
+CYCLE_WARN = "依存の順番を決められないため、入力の順で流します"
+NO_TARGETS = "対象がありません"
+
+
+def parse_rows(raw: list, log: Log) -> list[TargetRow]:
+    """画面の行（[移行元, 移行先, 前方一致]）を TargetRow にする。空の行は飛ばす。
+    名前の誤りは ERROR で 1 行ずつ出し、正しい行だけを返す。行の番号は画面の表のまま。"""
+    out: list[TargetRow] = []
+    filled = 0
+    for n, r in enumerate(raw or [], 1):
+        cells = list(r) + ["", "", False]
+        src, dst = str(cells[0] or "").strip(), str(cells[1] or "").strip()
+        if not src and not dst:
+            continue
+        filled += 1
+        row = TargetRow(src, dst, cells[2] is True)
+        errors = validate([row])
+        if errors:
+            for e in errors:
+                log("ERROR", f"{n} 行目" + e.removeprefix("1 行目"))
+            continue
+        out.append(row)
+    if not filled:
+        log("WARN", NO_TARGETS)
+    return out
+
+
+class Conns:
+    """仕事の間だけ使う接続。(側, DB) ごとに 1 本。"""
+
+    def __init__(self, connect, src: Server, dst: Server):
+        self._connect, self._servers, self._conns = connect, {"src": src, "dst": dst}, {}
+
+    def get(self, side: str, database: str):
+        key = (side, database)
+        if key not in self._conns:
+            self._conns[key] = self._connect(self._servers[side], database)
+        return self._conns[key]
+
+    def close(self) -> None:
+        for c in self._conns.values():
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._conns.clear()
+
+
+def resolve_ordered(conns: Conns, rows: list[TargetRow], log: Log) -> list[Target]:
+    """行をオブジェクトに解決し、依存の順に並べる。解決できない行は ERROR で出す。"""
+    targets, errors = catalog.resolve(lambda d: conns.get("src", d), rows)
+    for e in errors:
+        log("ERROR", e)
+    if not targets:
+        return []
+    deps: dict = {}
+    by_db: dict[str, list[int]] = {}
+    for t in targets:
+        by_db.setdefault(t.src.db, []).append(t.object_id)
+    for database, ids in by_db.items():
+        deps.update(catalog.load_dependencies(conns.get("src", database), ids))
+    ordered, cycle = catalog.order_by_dependencies(targets, deps)
+    if cycle:
+        log("WARN", CYCLE_WARN)
+    return ordered
+
+
+def dst_columns(conn, t: Target) -> list[str]:
+    cur = conn.cursor()
+    cur.execute("SELECT name FROM sys.columns WHERE object_id = OBJECT_ID(?) ORDER BY column_id", t.dst.three_part())
+    return [r[0] for r in cur.fetchall()]
+
+
+def _diff(src_text: str, dst_text: str | None, diff: str) -> list[str]:
+    if diff == "同じ":
+        return ["  （差分はありません）"]
+    if diff == "新規":
+        return ["+ " + line for line in sqltext.normalize(src_text).split("\n")]
+    return sqltext.diff_lines(dst_text or "", src_text)
+
+
+@dataclass
+class PreviewResult:
+    ok: bool
+    error: str = ""
+    items: list[dict] = field(default_factory=list)
+    diffs: list[list[str]] = field(default_factory=list)
+
+    def to_qml(self) -> dict:
+        return {"ok": self.ok, "error": self.error, "items": self.items}
+
+
+def _item(conns: Conns, src: Server, dst: Server, t: Target, limit: int) -> tuple[dict, list[str]]:
+    item = {"src": f"{src.server} : {t.src.display()}", "dst": f"{dst.server} : {t.dst.display()}",
+            "kind": t.kind, "rows": t.rows if t.kind == "表" and t.rows is not None else -1,
+            "diff": "", "columnsDiffer": False, "large": bool(runner.large_tables([t], limit)),
+            "missingPrincipals": [], "error": ""}
+    sconn = conns.get("src", t.src.db)
+    src_text = scripter.script_for(sconn, t)
+    dconn = conns.get("dst", t.dst.db)
+    dst_text = apply.current_script(dconn, t)
+    item["diff"] = sqltext.compare(src_text, dst_text)
+    if t.kind == "表" and dst_text is not None:
+        item["columnsDiffer"] = swap.columns_differ(t.columns, dst_columns(dconn, t))
+    # 新規でも反映で GRANT するので、移行先の DB にいない相手は数える
+    item["missingPrincipals"] = apply.missing_principals(dconn, scripter.permissions(sconn, t))
+    return item, _diff(src_text, dst_text, item["diff"])
+
+
+def preview(connect, src: Server, dst: Server, raw_rows: list, limit: int, log: Log) -> PreviewResult:
+    rows = parse_rows(raw_rows, log)
+    if not rows:
+        return PreviewResult(False, NO_TARGETS)
+    conns = Conns(connect, src, dst)
+    try:
+        targets = resolve_ordered(conns, rows, log)
+        if not targets:
+            return PreviewResult(False, NO_TARGETS)
+        res = PreviewResult(True)
+        for t in targets:
+            try:
+                item, lines = _item(conns, src, dst, t, limit)
+            except Exception as e:  # noqa: BLE001 - そのオブジェクトだけ誤りにして続ける
+                item = {"src": f"{src.server} : {t.src.display()}", "dst": f"{dst.server} : {t.dst.display()}",
+                        "kind": t.kind, "rows": t.rows if t.rows is not None else -1, "diff": "",
+                        "columnsDiffer": False, "large": False, "missingPrincipals": [], "error": str(e)}
+                lines = []
+                log("ERROR", f"{t.src.display()}：対象の確認に失敗しました：{e}")
+            res.items.append(item)
+            res.diffs.append(lines)
+        log("INFO", f"対象の確認：{len(res.items)} 件")
+        return res
+    finally:
+        conns.close()
+
+
+@dataclass
+class StartResult:
+    summary: runner.Summary | None = None
+    large: tuple[int, int] | None = None  # (表の数, 上限)。実行の前に確かめ直す
+
+
+def _op_names(ops: runner.Ops) -> str:
+    names = []
+    if ops.extract:
+        names.append("スクリプト抽出")
+    if ops.apply:
+        names.append("スクリプト反映")
+    if ops.swap:
+        names.append("データ入替" + ("（データ削除あり）" if ops.delete else ""))
+    return " → ".join(names)
+
+
+def start(connect, src: Server, dst: Server, raw_rows: list, ops: runner.Ops, out_dir: Path, limit: int,
+          confirm_large: bool, log: Log, progress, cancel) -> StartResult:
+    rows = parse_rows(raw_rows, log)
+    if not rows:
+        return StartResult()
+    conns = Conns(connect, src, dst)
+    try:
+        targets = resolve_ordered(conns, rows, log)
+    finally:
+        conns.close()
+    if not targets:
+        return StartResult()
+    steps, warns = runner.plan_steps(targets, ops, dst)
+    for kind, msg in warns:
+        log(kind, msg)
+    if not confirm_large:
+        big = runner.large_tables([s.target for s in steps if s.op == "入替"], limit)
+        if big:
+            return StartResult(large=(len(big), limit))
+    log("INFO", f"実行：{_op_names(ops)}{'（dry-run）' if ops.dry_run else ''}"
+                f"　移行元 {src.server} → 移行先 {dst.server}")
+    return StartResult(summary=runner.run(src, dst, steps, ops, out_dir, log, progress, cancel))

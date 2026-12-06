@@ -1,4 +1,9 @@
 import os
+
+# 試験で窓を出さない（Qt を読み込む前に）。offscreen は Qt の fonts フォルダを探すので、Windows の字を指す
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+
 import shutil
 import subprocess
 import tempfile

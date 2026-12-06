@@ -1,0 +1,226 @@
+"""Main.qml を偽の backend で読み、警告が無いことと、合図のつなぎを確かめる。"""
+from PySide6.QtCore import Property, QMetaObject, QObject, Q_ARG, Q_RETURN_ARG, QtMsgType, QUrl, Signal, Slot
+import pytest
+
+from sqltool.main import create_engine, resource_dir
+
+BAD = (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg)
+
+
+class FakeBackend(QObject):
+    """bridge.Bridge と同じ名前のプロパティ・Slot・Signal を持つ偽物。呼ばれた引数を calls に残す。"""
+    log = Signal(str, str)
+    progress = Signal(int, int, str)
+    finished = Signal(int, int, int, int, bool)
+    previewReady = Signal("QVariantMap")
+    needsLargeConfirm = Signal(int, int)
+    runningChanged = Signal()
+
+    def __init__(self, config_error="", targets=None):
+        super().__init__()
+        self._config_error = config_error
+        self._targets = targets if targets is not None else [{"server": "DST", "production": False}]
+        self._running = False
+        self.calls: list[tuple] = []
+
+    @Property("QVariantList", constant=True)
+    def sources(self):
+        return [] if self._config_error else [{"server": "SRC", "production": False}]
+
+    @Property("QVariantList", constant=True)
+    def targets(self):
+        return [] if self._config_error else self._targets
+
+    @Property(str, constant=True)
+    def configError(self):
+        return self._config_error
+
+    @Property(str, constant=True)
+    def defaultOut(self):
+        return "C:\\out"
+
+    def _get_running(self):
+        return self._running
+
+    def set_running(self, v):
+        self._running = v
+        self.runningChanged.emit()
+
+    running = Property(bool, _get_running, notify=runningChanged)
+
+    @Slot(QUrl, result="QVariantMap")
+    def loadExcel(self, url):
+        return {"ok": True, "rows": [], "name": "x.xlsx", "error": ""}
+
+    @Slot(QUrl, "QVariantList", result="QVariantMap")
+    def saveExcel(self, url, rows):
+        return {"ok": True, "name": "x.xlsx", "error": ""}
+
+    @Slot(str)
+    def copyText(self, text):
+        self.calls.append(("copyText", text))
+
+    @Slot()
+    def openLogFolder(self):
+        pass
+
+    @Slot(QUrl, result=str)
+    def toLocalPath(self, url):
+        return url.toLocalFile()
+
+    @Slot(str, str)
+    def writeLog(self, kind, msg):
+        self.calls.append(("writeLog", kind, msg))
+        self.log.emit(kind, msg)
+
+    @Slot(int, int, "QVariantList", result=bool)
+    def preview(self, src, dst, rows):
+        self.calls.append(("preview", src, dst, rows))
+        return True
+
+    @Slot(int, result="QVariantList")
+    def diffLines(self, index):
+        self.calls.append(("diffLines", index))
+        return ["- a", "+ b"]
+
+    @Slot(int, int, "QVariantList", "QVariantMap", str, bool, result=bool)
+    def start(self, src, dst, rows, ops, out, confirm):
+        self.calls.append(("start", src, dst, rows, ops, out, confirm))
+        return True
+
+    @Slot()
+    def cancel(self):
+        self.calls.append(("cancel",))
+
+
+_ALIVE: list = []
+
+
+@pytest.fixture(autouse=True)
+def _drop_engines(qtbot):
+    """エンジンを backend より先に消す（逆だと、残ったエンジンが null の backend を読んで警告を出す）。"""
+    yield
+    while _ALIVE:
+        engine, backend = _ALIVE.pop()
+        for root in engine.rootObjects():
+            root.close()
+        engine.deleteLater()
+        qtbot.wait(20)
+        del engine, backend
+
+
+def _load(qtbot, backend):
+    engine = create_engine(backend, resource_dir())
+    _ALIVE.append((engine, backend))
+    assert engine.rootObjects()
+    qtbot.wait(100)
+    return engine, engine.rootObjects()[0]
+
+
+def _call(obj, method, *args):
+    return QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"), *[Q_ARG("QVariant", a) for a in args])
+
+
+def _logged(backend):
+    return [(c[1], c[2]) for c in backend.calls if c[0] == "writeLog"]
+
+
+def _find(root, name):
+    return root.findChild(QObject, name)
+
+
+def test_main_qml_loads_without_warnings(qtbot, qtlog):
+    backend = FakeBackend()
+    _load(qtbot, backend)
+    qtbot.wait(200)  # 遅れて出る束縛のエラーも拾う
+    assert [r.message for r in qtlog.records if r.type in BAD] == []
+    assert _logged(backend) == [("INFO", "起動しました"),
+                                ("INFO", "appconfig.json を読みました（移行元 1 台・移行先 1 台）")]
+
+
+def test_config_error_disables_run_and_logs(qtbot, qtlog):
+    backend = FakeBackend(config_error="appconfig.json の JSON が正しくありません")
+    _, root = _load(qtbot, backend)
+    _call(root, "addRow", ["D.dbo.T", "", False])
+    assert _find(root, "runButton").property("enabled") is False
+    assert _find(root, "previewButton").property("enabled") is False
+    assert ("ERROR", "appconfig.json の JSON が正しくありません") in _logged(backend)
+    assert [r.message for r in qtlog.records if r.type in BAD] == []
+
+
+def test_run_starts_backend_and_large_confirm_restarts(qtbot):
+    backend = FakeBackend()
+    _, root = _load(qtbot, backend)
+    _call(root, "addRow", ["[D].[dbo].[T]", "", True])
+    _find(root, "runButton").clicked.emit()
+    starts = [c for c in backend.calls if c[0] == "start"]
+    assert len(starts) == 1
+    _, src, dst, rows, ops, out, confirm = starts[0]
+    assert (src, dst, out, confirm) == (0, 0, "C:\\out", False)
+    assert rows == [["", "", False], ["D.dbo.T", "", True]]  # 起動時の空の行も送る（行の番号を表とそろえる）
+    assert ops == {"extract": True, "apply": False, "swap": False, "delete": False, "dryRun": True}
+
+    backend.needsLargeConfirm.emit(2, 1000000)
+    dialog = _find(root, "largeConfirm")
+    assert dialog.property("opened") or dialog.property("visible")
+    assert dialog.property("title") == "2 個の表が 1000000 行を超えています。続けますか？"
+    _call(dialog, "decide", True)
+    starts = [c for c in backend.calls if c[0] == "start"]
+    assert len(starts) == 2 and starts[1][6] is True and starts[1][3] == rows
+
+
+def test_run_without_ops_warns(qtbot):
+    backend = FakeBackend()
+    _, root = _load(qtbot, backend)
+    _call(root, "addRow", ["D.dbo.T", "", False])
+    _find(root, "opExtract").setProperty("checked", False)
+    _call(root, "runSelected", False)
+    assert ("WARN", "操作を 1 つ以上選んでください") in _logged(backend)
+    assert not [c for c in backend.calls if c[0] == "start"]
+
+
+def test_progress_finished_and_cancel(qtbot):
+    backend = FakeBackend()
+    _, root = _load(qtbot, backend)
+    backend.set_running(True)
+    backend.progress.emit(2, 5, "反映 D.dbo.T")
+    assert root.property("done") == 2 and root.property("total") == 5
+    assert root.property("current") == "反映 D.dbo.T"
+    backend.log.emit("ERROR", "x")
+    assert root.property("ngCount") == 1
+    cancel = _find(root, "stopButton")
+    cancel.clicked.emit()
+    assert ("cancel",) in backend.calls
+    assert cancel.property("text") == "中止しています…"
+    backend.set_running(False)
+    backend.finished.emit(1, 1, 0, 5, True)
+    assert root.property("cancelRequested") is False
+
+
+def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):
+    backend = FakeBackend()
+    _, root = _load(qtbot, backend)
+    _call(root, "addRow", ["D.dbo.T", "", False])
+    _find(root, "previewButton").clicked.emit()
+    assert [c[0] for c in backend.calls].count("preview") == 1
+    item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
+            "columnsDiffer": True, "large": True, "missingPrincipals": ["role_read"], "error": ""}
+    bad = dict(item, diff="", error="接続できません", columnsDiffer=False, large=False, missingPrincipals=[])
+    backend.previewReady.emit({"ok": True, "error": "", "items": [item, bad]})
+    dialog = _find(root, "previewDialog")
+    assert dialog.property("opened") or dialog.property("visible")
+    _call(dialog, "select", 0)
+    qtbot.wait(50)
+    assert ("diffLines", 0) in backend.calls
+    backend.previewReady.emit({"ok": False, "error": "x", "items": []})
+    assert [r.message for r in qtlog.records if r.type in BAD] == []
+
+
+@pytest.mark.parametrize("given,want", [
+    ("[TrustDB].[dbo].[usp_Fee]", "TrustDB.dbo.usp_Fee"),
+    ("[a]]b].dbo.t", "a]b.dbo.t"),
+    ("[My.DB].[dbo].[t]", "[My.DB].dbo.t"),  # 点を含む部分は角かっこを残す（外すと分け方が変わる）
+])
+def test_unbracket_keeps_parts_with_dots(qtbot, given, want):
+    _, root = _load(qtbot, FakeBackend())
+    assert _call(root, "unbracket", given) == want
