@@ -4,7 +4,6 @@ __pycache__/
 build/
 dist/
 *.exe
-spike/out/
-spike/logs/
 logs/
 out/
+/appconfig.json
