@@ -43,3 +43,28 @@ def test_logfile_never_raises(tmp_path, monkeypatch):
     other.write_text("x")
     monkeypatch.setenv("LOCALAPPDATA", str(other))
     LogFile(blocker / "logs").write("INFO", "x")
+
+
+def test_logfile_fallback_after_partial_write_has_one_user_line(tmp_path, monkeypatch):
+    local = tmp_path / "local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    log = LogFile(tmp_path / "logs")
+    real = log._append
+    calls = []
+
+    def flaky(line):
+        calls.append(line)
+        if len(calls) == 2:
+            raise OSError("disk")
+        real(line)
+
+    monkeypatch.setattr(log, "_append", flaky)
+    log.write("INFO", "x")
+    text = "".join(f.read_text(encoding="utf-8") for f in tmp_path.rglob("*.log"))
+    assert text.count("利用者：") == 1 and text.count("[INFO] x") == 1
+
+
+def test_logfile_never_raises_on_non_oserror(tmp_path, monkeypatch):
+    log = LogFile(tmp_path)
+    monkeypatch.setattr(log, "_append", lambda line: (_ for _ in ()).throw(ValueError("x")))
+    log.write("INFO", "x")

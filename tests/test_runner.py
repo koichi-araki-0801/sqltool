@@ -36,7 +36,7 @@ def test_plan_prod_dry_run_skips_identity_and_trigger():
     assert len(warns) == 2
     assert all(w[0] == "WARN" and "本番では IDENTITY・トリガーのある表の入替は dry-run で流しません" in w[1]
                for w in warns)
-    assert warns[0][1].startswith("prod：")
+    assert warns[0][1].startswith("D.dbo.A：本番では")
 
 
 def test_plan_prod_not_dry_run_keeps_identity():
@@ -49,12 +49,13 @@ def test_plan_nonprod_identity_warning():
     steps, warns = runner.plan_steps([_t(identity=True)], _ops(extract=False, apply=False, dry_run=True),
                                      Server("dev"))
     assert len(steps) == 1
-    assert warns == [("WARN", "dev：dry-run でも IDENTITY の現在値は進みます")]
+    assert warns == [("WARN", "D.dbo.T：dry-run でも IDENTITY の現在値は進みます")]
 
 
 def test_large_tables():
-    small, big, view = _t(name="S", rows=10), _t(name="B", rows=5_000_000), _t("ビュー", "V")
-    assert runner.large_tables([small, big, view], 1_000_000) == [big]
+    small, edge, big = _t(name="S", rows=10), _t(name="E", rows=1_000_000), _t(name="B", rows=1_000_001)
+    view = _t("ビュー", "V")
+    assert runner.large_tables([small, edge, big, view], 1_000_000) == [big]
 
 
 def _targets(src_conn_for, names):
@@ -121,9 +122,43 @@ def test_cancel_rolls_back_current_table(src_server, dst_server, src_conn, dst_c
     s = runner.run(src_server, dst_server, steps, ops, tmp_path, lambda k, m: logs.append((k, m)),
                    lambda *a: None, cancel)
     assert s.cancelled is True and s.total == 2
+    assert (s.ok, s.error, s.skip) == (0, 1, 0)
     c = dst_conn("SqltoolA")
     assert _count(c, "dbo.Fee") == 3
     assert _count(c, "dbo.顧客") == 0
     n = c.cursor().execute("SELECT COUNT(*) FROM tempdb.sys.objects WHERE name LIKE '##swap[_]%'").fetchone()[0]
     assert n == 0
+    assert logs[-1][0] == "WARN" and logs[-1][1].startswith("中止しました：")
+
+
+def test_run_folder_collision_gets_suffix(tmp_path, monkeypatch):
+    class Fixed:
+        @staticmethod
+        def now():
+            import datetime
+            return datetime.datetime(2026, 1, 2, 3, 4, 5)
+
+    monkeypatch.setattr(runner, "datetime", Fixed)
+    logs = []
+    for _ in range(2):
+        s = runner.run(Server("a"), Server("b"), [], _ops(), tmp_path, lambda k, m: logs.append((k, m)),
+                       lambda *a: None, threading.Event())
+        assert s.cancelled is False
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["20260102_030405", "20260102_030405_2"]
+    assert logs[0][1].endswith("20260102_030405") and logs[2][1].endswith("20260102_030405_2")
+
+
+def test_run_cancel_on_last_step_and_dry_kind_passthrough(tmp_path, monkeypatch):
+    cancel = threading.Event()
+
+    def fake_swap(*a, **k):
+        cancel.set()
+        return runner.apply.Outcome("ok", [("DRY", "入替できます")])
+
+    monkeypatch.setattr(runner.swap, "swap_table", fake_swap)
+    logs = []
+    s = runner.run(Server("a"), Server("b"), [Step("入替", _t())], _ops(dry_run=True), tmp_path,
+                   lambda k, m: logs.append((k, m)), lambda *a: None, cancel)
+    assert s.cancelled is True and s.ok == 1
+    assert ("DRY", "入替できます") in logs
     assert logs[-1][0] == "WARN" and logs[-1][1].startswith("中止しました：")

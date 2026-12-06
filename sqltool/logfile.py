@@ -21,24 +21,28 @@ class LogFile:
     def _line(self, kind: str, msg: str) -> str:
         return f"{datetime.now():%H:%M:%S} [{kind}] {msg}"
 
-    def _write_lines(self, lines: list[str]) -> None:
-        for line in lines:
-            self._append(line)
-
     def write(self, kind: str, msg: str) -> None:
         with self._lock:
-            lines = []
-            if not self._started:
-                user = os.environ.get("USERNAME") or getpass.getuser()
-                lines.append(self._line("INFO", f"利用者：{user}"))
-            lines.append(self._line(kind, msg))
             try:
-                self._write_lines(lines)
-            except OSError:
-                base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-                self._folder = Path(base) / "sqltool" / "logs"
-                try:
-                    self._write_lines(lines)
-                except OSError:
-                    return  # ログで本体を止めない
-            self._started = True
+                pending = []
+                if not self._started:
+                    user = os.environ.get("USERNAME") or getpass.getuser()
+                    pending.append(self._line("INFO", f"利用者：{user}"))
+                pending.append(self._line(kind, msg))
+                self._started = True
+                self._flush(pending)
+            except Exception:  # noqa: BLE001 - ログで本体を止めない
+                return
+
+    def _flush(self, pending: list[str]) -> None:
+        # 書けた行は pending から外す。替えた先では残りだけを書く（利用者の行を二重にしない）
+        try:
+            while pending:
+                self._append(pending[0])
+                pending.pop(0)
+        except OSError:
+            base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+            self._folder = Path(base) / "sqltool" / "logs"
+            while pending:
+                self._append(pending[0])
+                pending.pop(0)

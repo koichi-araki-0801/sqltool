@@ -47,17 +47,17 @@ def plan_steps(targets: list[Target], ops: Ops, dst: Server) -> tuple[list[Step]
         if t.kind != "表":
             warns.append(("WARN", f"{t.src.display()}：{t.kind}のため入替を飛ばします"))
         elif ops.dry_run and dst.production and (t.has_identity or t.has_trigger):
-            warns.append(("WARN", f"{dst.server}：本番では IDENTITY・トリガーのある表の入替は dry-run で流しません"
+            warns.append(("WARN", f"{t.dst.display()}：本番では IDENTITY・トリガーのある表の入替は dry-run で流しません"
                                   "（IDENTITY の現在値が戻らず、トリガーの外への処理も消えないため）"))
         else:
             if ops.dry_run and t.has_identity:
-                warns.append(("WARN", f"{dst.server}：dry-run でも IDENTITY の現在値は進みます"))
+                warns.append(("WARN", f"{t.dst.display()}：dry-run でも IDENTITY の現在値は進みます"))
             steps.append(Step("入替", t))
     return steps, warns
 
 
 def large_tables(targets: list[Target], limit: int) -> list[Target]:
-    return [t for t in targets if t.kind == "表" and (t.rows or 0) >= limit]
+    return [t for t in targets if t.kind == "表" and (t.rows or 0) > limit]
 
 
 def _run_folder(out_dir: Path) -> Path:
@@ -126,6 +126,8 @@ def run(cfg_src: Server, cfg_dst: Server, steps: list[Step], ops: Ops, out_dir: 
             else:
                 skip += 1
             done += 1
+        if cancel.is_set():
+            cancelled = True
         progress(done, total, "")
     finally:
         for c in conns.values():
