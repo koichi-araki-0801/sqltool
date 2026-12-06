@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+*.exe
+spike/out/
+spike/logs/
+logs/
+out/
