@@ -11,7 +11,7 @@ from spec_keep import keep  # noqa: E402
 
 
 a = Analysis(
-    ["run_sqltool.py"],
+    ["run.py"],
     pathex=[],
     binaries=[],
     # QML は Qt のリソースにせず、ファイルのまま同梱する（作り方を簡単にするため）。
