@@ -1,20 +1,19 @@
 @echo off
-chcp 65001 >nul
-rem SqlTool を onedir に固める（dist\SqlTool\）。引数は scripts\build.py にそのまま渡す（例: build.bat clean）。
-rem build.py 自身は標準ライブラリだけを使い、ビルド用の .venv-build は基になる Python 3.13 から作る。
-rem 起動はほかの入口とそろえて開発用の .venv の Python で行う。.venv が無い・古いときは止まる。
+rem Build SqlTool as an onedir folder (dist\SqlTool\). Arguments are passed to scripts\build.py (e.g. build.bat clean).
+rem build.py uses only the standard library and creates .venv-build from the base Python 3.13. It is started
+rem with the development .venv like the other entry points; if .venv is missing or out of date, this stops.
+rem
+rem Keep this file ASCII-only and CRLF. cmd.exe misreads lines with multibyte characters (in LF files, and
+rem after switching the console to code page 65001), so all Japanese messages are printed by the Python scripts, not by this file.
 pushd "%~dp0.." || (
-    echo [エラー] フォルダへ移動できません: "%~dp0.."
+    echo [ERROR] Cannot change to the folder: "%~dp0.."
     pause
     exit /b 1
 )
-if not exist ".venv\Scripts\python.exe" (
-    echo [エラー] .venv がありません。setup-dev.bat を実行してください。
-    popd
-    pause
-    exit /b 1
-)
-".venv\Scripts\python.exe" scripts\dev_venv.py --check || (
+set "BASE_PY=python"
+where py >nul 2>nul && py -3.13 -c "pass" >nul 2>nul && set "BASE_PY=py -3.13"
+if exist ".venv\Scripts\python.exe" set "BASE_PY=.venv\Scripts\python.exe"
+%BASE_PY% scripts\dev_venv.py --check || (
     popd
     pause
     exit /b 1

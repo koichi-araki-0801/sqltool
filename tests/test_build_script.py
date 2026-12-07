@@ -89,3 +89,14 @@ def test_build_venv_is_recreated_when_requirements_change(tmp_path, monkeypatch)
     build.prepare_venv(clean=False)
     assert not (venv / "leftover.txt").exists()  # 上書きでなく作り直す
     assert any("venv" in c for c in calls) and any("pip" in c for c in calls)
+
+
+def test_bat_files_are_ascii_and_crlf():
+    # cmd.exe は LF の bat や chcp 65001 の後で、多バイト文字のある行を途中で切って読む
+    bats = sorted(ROOT.glob("*.bat")) + sorted((ROOT / "scripts").glob("*.bat"))
+    assert {p.name for p in bats} == {"setup-dev.bat", "run.bat", "build.bat"}
+    for p in bats:
+        data = p.read_bytes()
+        assert data.isascii(), p.name
+        assert b"\n" not in data.replace(b"\r\n", b""), p.name
+        assert b"chcp" not in data.lower(), p.name

@@ -1,27 +1,25 @@
 @echo off
-chcp 65001 >nul
-rem pushd にする理由: cmd.exe は UNC パスをカレントディレクトリにできず、cd /d では後続の相対パスが失敗する。
-rem pushd は UNC を一時ドライブレターへ自動でマップする。
+rem Start SqlTool from source with the development .venv. If .venv is missing or out of date,
+rem scripts\dev_venv.py tells the user to run setup-dev.bat and this file stops (never falls back to a global Python).
+rem
+rem Keep this file ASCII-only and CRLF. cmd.exe misreads lines with multibyte characters (in LF files, and
+rem after switching the console to code page 65001), so all Japanese messages are printed by the Python scripts, not by this file.
+rem pushd (not cd /d) because cmd.exe cannot use a UNC path as the current folder; pushd maps a drive letter.
 pushd "%~dp0" || (
-    echo [エラー] フォルダへ移動できません: "%~dp0"
+    echo [ERROR] Cannot change to the folder: "%~dp0"
     pause
     exit /b 1
 )
-rem 開発用の .venv の Python で起動する。.venv が無い・古いときは setup-dev.bat を案内して止める
-rem （グローバルの Python へは戻らない）。
-if not exist ".venv\Scripts\python.exe" (
-    echo [エラー] .venv がありません。setup-dev.bat を実行してください。
+set "BASE_PY=python"
+where py >nul 2>nul && py -3.13 -c "pass" >nul 2>nul && set "BASE_PY=py -3.13"
+if exist ".venv\Scripts\python.exe" set "BASE_PY=.venv\Scripts\python.exe"
+%BASE_PY% scripts\dev_venv.py --check || (
     popd
     pause
     exit /b 1
 )
-".venv\Scripts\python.exe" scripts\dev_venv.py --check || (
-    popd
-    pause
-    exit /b 1
-)
-rem 待たずに起動して窓を閉じる。直後の popd が pushd の一時ドライブを外しても困らないよう、
-rem 作業フォルダーと実行ファイルは %~dp0 そのもの（UNC のときは UNC のまま）で渡す。
+rem Start without waiting. Pass %~dp0 itself (the UNC path when started from UNC) so the app keeps working
+rem after popd removes the temporary drive letter.
 start "" /D "%~dp0." "%~dp0.venv\Scripts\pythonw.exe" "%~dp0run.py" %*
 popd
 exit /b 0
