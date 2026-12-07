@@ -13,6 +13,7 @@ requirements.txt を pip で入れ、packaging\\sqltool.spec で PyInstaller を
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dev_venv  # noqa: E402
 import setup_dev  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +30,7 @@ VENV = ROOT / ".venv-build"
 PY = VENV / "Scripts" / "python.exe"
 DIST = ROOT / "dist" / "SqlTool"
 WORK = ROOT / "build"
+STAMP_NAME = "sqltool-build.json"  # .venv-build の中に置く。requirements.txt のダイジェスト
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -44,16 +47,43 @@ def run(cmd: list[str]) -> None:
     subprocess.run(cmd, cwd=ROOT, check=True)
 
 
+def _build_stamp() -> Path:
+    return VENV / STAMP_NAME
+
+
+def _requirements_digest() -> str:
+    return dev_venv.file_digest(ROOT / "requirements.txt")
+
+
+def _venv_is_fresh() -> bool:
+    try:
+        stamp = json.loads(_build_stamp().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return PY.exists() and isinstance(stamp, dict) and stamp.get("requirements.txt") == _requirements_digest()
+
+
 def prepare_venv(clean: bool) -> None:
+    """.venv-build を用意する。記録が今の requirements.txt と一致すれば何もしない。
+
+    一致しなければ消して作り直す（上書きで入れ直すと、requirements から消した依存が残るため）。
+    記録は導入がすべて通ってから書く。
+    """
     if clean:
         for path in (VENV, WORK, DIST):
             if path.exists():
                 shutil.rmtree(path)
-    if not PY.exists():
-        base = setup_dev.find_base_python()
-        setup_dev.require_313(base)
-        run([*base, "-m", "venv", str(VENV)])
+    if _venv_is_fresh():
+        print(".venv-build は最新です（導入を省きます）")
+        return
+    _build_stamp().unlink(missing_ok=True)
+    if VENV.exists():
+        shutil.rmtree(VENV)
+    base = setup_dev.find_base_python()
+    setup_dev.require_313(base)
+    run([*base, "-m", "venv", str(VENV)])
     run([str(PY), "-m", "pip", "install", "--disable-pip-version-check", "-r", "requirements.txt"])
+    _build_stamp().write_text(json.dumps({"requirements.txt": _requirements_digest()}, indent=2), encoding="utf-8")
 
 
 def pyinstaller() -> int:

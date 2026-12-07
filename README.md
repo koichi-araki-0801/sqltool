@@ -67,13 +67,13 @@ SQL Server のオブジェクト（表・ビュー・プロシージャなど）
 ```bat
 rem dist\SqlTool\ を作る
 scripts\build.bat
-rem .venv-build・build\・dist\SqlTool\ を作り直してから作る（requirements から消した依存も残らない）
+rem .venv-build・build\・dist\SqlTool\ を作り直してから作る
 scripts\build.bat clean
 rem 最後に止まらない
 scripts\build.bat --no-pause
 ```
 
-ビルドは隔離した `.venv-build` で行い、PyInstaller の設定は `packaging\sqltool.spec` です。出来上がりは onedir（`dist\SqlTool\SqlTool.exe` と `_internal\`）です。ビルドの後で、できた exe を `--smoke` で起動し（窓を出さずに画面を読み込みます）、QML の警告が 0 件でなければビルドを失敗にします。PyInstaller の出力の全文は `build\build.log` に残ります。
+ビルドは隔離した `.venv-build` で行い、PyInstaller の設定は `packaging\sqltool.spec` です。`.venv-build` は `requirements.txt` が変わっていなければ使い回し、変わっていれば作り直します（`.venv-build\sqltool-build.json` の記録と比べます）。出来上がりは onedir（`dist\SqlTool\SqlTool.exe` と `_internal\`）です。ビルドの後で、できた exe を `--smoke` で起動し（窓を出さずに画面を読み込みます）、QML の警告が 0 件でなければビルドを失敗にします。PyInstaller の出力の全文は `build\build.log` に残ります。
 
 QML は Qt のリソースにせず、`qml\` をファイルのまま `_internal\` に同梱します。
 

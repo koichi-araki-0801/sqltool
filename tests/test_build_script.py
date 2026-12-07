@@ -48,3 +48,44 @@ def test_main_pauses_and_fails_when_build_raises(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda *a: paused.append(True))
     assert build.main([]) == 1
     assert paused == [True]
+
+
+def _fake_build_root(tmp_path, monkeypatch):
+    (tmp_path / "requirements.txt").write_text("x==1\n", encoding="utf-8")
+    venv = tmp_path / ".venv-build"
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    monkeypatch.setattr(build, "VENV", venv)
+    monkeypatch.setattr(build, "PY", venv / "Scripts" / "python.exe")
+    monkeypatch.setattr(build, "WORK", tmp_path / "build")
+    monkeypatch.setattr(build, "DIST", tmp_path / "dist" / "SqlTool")
+    monkeypatch.setattr(build.setup_dev, "find_base_python", lambda: ["python"])
+    monkeypatch.setattr(build.setup_dev, "require_313", lambda cmd: None)
+    calls = []
+
+    def fake_run(cmd):
+        calls.append(cmd)
+        if "venv" in cmd:  # python -m venv <dir>
+            (venv / "Scripts").mkdir(parents=True)
+            (venv / "Scripts" / "python.exe").write_text("", encoding="utf-8")
+    monkeypatch.setattr(build, "run", fake_run)
+    return venv, calls
+
+
+def test_build_venv_is_reused_while_requirements_are_unchanged(tmp_path, monkeypatch):
+    venv, calls = _fake_build_root(tmp_path, monkeypatch)
+    build.prepare_venv(clean=False)
+    assert any("pip" in c for c in calls) and (venv / build.STAMP_NAME).exists()
+    calls.clear()
+    build.prepare_venv(clean=False)
+    assert calls == []  # 記録が今の requirements と一致すれば、導入を省く
+
+
+def test_build_venv_is_recreated_when_requirements_change(tmp_path, monkeypatch):
+    venv, calls = _fake_build_root(tmp_path, monkeypatch)
+    build.prepare_venv(clean=False)
+    (venv / "leftover.txt").write_text("消した依存の残り", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("x==2\n", encoding="utf-8")
+    calls.clear()
+    build.prepare_venv(clean=False)
+    assert not (venv / "leftover.txt").exists()  # 上書きでなく作り直す
+    assert any("venv" in c for c in calls) and any("pip" in c for c in calls)

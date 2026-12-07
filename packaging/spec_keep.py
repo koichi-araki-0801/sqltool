@@ -1,4 +1,4 @@
-"""SqlTool.spec が使う「PySide6 の配下で残すもの」の判定（試験から読めるように spec の外に置く）。
+"""packaging/sqltool.spec が使う「PySide6 の配下で残すもの」の判定（試験から読めるように spec の外に置く）。
 
 PySide6 の外（Python 本体・pyodbc・openpyxl など）は全部残す。QtSvg はアイコンを Python（QSvgRenderer）で描くために残す。
 FileDialog・FolderDialog のため QtQuick/Dialogs（と、その代わりの画面が読む Qt.labs.folderlistmodel）を残す。

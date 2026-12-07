@@ -1,7 +1,7 @@
 """resources/sqltool.ico を作る（16/32/48/256px の PNG を ICO の入れ物に埋め込む）。
 
 Qt の ICO の書き出しは 1 画像しか書けないので、入れ物は struct で組む。
-使い方: uv run python scripts/make_icon.py
+使い方: .venv\Scripts\python.exe scripts\make_icon.py
 """
 from __future__ import annotations
 

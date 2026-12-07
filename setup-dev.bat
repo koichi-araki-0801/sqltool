@@ -12,8 +12,7 @@ where py >nul 2>nul && py -3.13 -c "pass" >nul 2>nul && set "BASE_PY=py -3.13"
 %BASE_PY% scripts\setup_dev.py %*
 set "RC=%ERRORLEVEL%"
 popd
-if not "%RC%"=="0" (
-    echo [エラー] .venv を作れませんでした。
-    pause
-)
+if not "%RC%"=="0" echo [エラー] .venv を作れませんでした。
+rem ダブルクリックで流したときに、結果を読む前に窓が閉じないよう、成否にかかわらず止まる
+pause
 exit /b %RC%
