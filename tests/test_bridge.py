@@ -185,14 +185,15 @@ def test_bridge_preview_all_rows_invalid_runs_nothing(qtbot, bridge, monkeypatch
     assert [k for k, _ in logs].count("ERROR") == 2
 
 
-def test_bridge_preview_warns_on_dependency_cycle(qtbot, bridge, stub_resolve, stub_scripts, logs, monkeypatch):
+def test_bridge_preview_does_not_read_dependencies(qtbot, bridge, stub_resolve, stub_scripts, logs, monkeypatch):
+    # 依存は反映の順番にだけ使うので、対象の確認では読まない（循環でも警告は出ない）
     a, b = _t("v_A", "ビュー", oid=1), _t("v_B", "ビュー", oid=2)
     stub_resolve["targets"] = [a, b]
     stub_scripts["src"] = {"v_A": "A", "v_B": "B"}
     monkeypatch.setattr(catalog, "load_dependencies", lambda conn, ids: {("D", 1): {("D", 2)}, ("D", 2): {("D", 1)}})
     res = _preview(qtbot, bridge, [["D.dbo.v_", "", True]])
     assert [i["src"] for i in res["items"]] == ["SRC : D.dbo.v_A", "SRC : D.dbo.v_B"]
-    assert ("WARN", "依存の順番を決められないため、入力の順で流します") in logs
+    assert not [m for k, m in logs if k == "WARN"]
 
 
 def _start(bridge, rows=None, ops=None, confirm=False, dst=0, out=""):

@@ -66,8 +66,10 @@ class Conns:
         self._conns.clear()
 
 
-def resolve_ordered(conns: Conns, rows: list[TargetRow], log: Log) -> tuple[list[Target], int]:
-    """行をオブジェクトに解決し、依存の順に並べる。解決できない行は ERROR で出す。(対象, 誤りの数) を返す。"""
+def resolve_ordered(conns: Conns, rows: list[TargetRow], log: Log, order: bool) -> tuple[list[Target], int]:
+    """行をオブジェクトに解決し、表→関数→ビュー→プロシージャ→トリガーの順に並べる。order のときだけ依存
+    （sys.sql_expression_dependencies）も読んで依存の順にする。順番が効くのはスクリプト反映だけなので、
+    ほかでは読まない（読む権限が無い環境もある）。解決できない行は ERROR で出す。(対象, 誤りの数) を返す。"""
     targets, errors = catalog.resolve(lambda d: conns.get("src", d), rows)
     for e in errors:
         log("ERROR", e)
@@ -77,12 +79,12 @@ def resolve_ordered(conns: Conns, rows: list[TargetRow], log: Log) -> tuple[list
     by_db: dict[str, list[int]] = {}
     for t in targets:
         by_db.setdefault(t.src.db, []).append(t.object_id)
-    for database, ids in by_db.items():
+    for database, ids in (by_db.items() if order else ()):
         try:
             deps.update(catalog.load_dependencies(conns.get("src", database), ids))
         except pyodbc.Error as e:
             # 依存の表（sys.sql_expression_dependencies）を読む権限が無い環境がある。順番は便宜なので、止めずに入力の順で流す
-            log("WARN", f"{database}：依存関係を読めないため、この DB のオブジェクトは入力の順に流します：{catalog._driver_message(e)}")
+            log("WARN", f"{database}：依存関係を読めないため、この DB のオブジェクトは種類の順（表→関数→ビュー→プロシージャ→トリガー）と入力の順で流します：{catalog._driver_message(e)}")
     ordered, cycle = catalog.order_by_dependencies(targets, deps)
     if cycle:
         log("WARN", CYCLE_WARN)
@@ -152,7 +154,7 @@ def preview(connect, src: Server, dst: Server, raw_rows: list, limit: int, log: 
         return PreviewResult(False, NO_TARGETS)
     conns = Conns(connect, src, dst)
     try:
-        targets, _ = resolve_ordered(conns, rows, log)
+        targets, _ = resolve_ordered(conns, rows, log, order=False)
         if not targets:
             return PreviewResult(False, NO_TARGETS)
         res = PreviewResult(True)
@@ -197,7 +199,7 @@ def start(connect, src: Server, dst: Server, raw_rows: list, ops: runner.Ops, ou
         return StartResult()
     conns = Conns(connect, src, dst)
     try:
-        targets, unresolved = resolve_ordered(conns, rows, early)
+        targets, unresolved = resolve_ordered(conns, rows, early, order=ops.apply)
     finally:
         conns.close()
     if not targets:
