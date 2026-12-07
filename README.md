@@ -4,7 +4,9 @@ SQL Server のオブジェクト（表・ビュー・プロシージャなど）
 
 ## 置き方
 
-各自の端末の同じフォルダーに、`SqlTool.exe` と `appconfig.json` を置きます。起動すると、同じフォルダーに `logs\`（日ごとのログ）と `out\`（抽出とバックアップの出力）ができます。接続は Windows 認証だけで、ログイン画面はありません。
+ビルドでできた `dist\SqlTool\` フォルダー（`SqlTool.exe` と `_internal\`）を、各自の端末にフォルダーごと写します。`appconfig.json` は `SqlTool.exe` の隣に置きます。起動すると、同じフォルダーに `logs\`（日ごとのログ）と `out\`（抽出とバックアップの出力）ができます。接続は Windows 認証だけで、ログイン画面はありません。
+
+新しい版にするときは、`SqlTool.exe` と `_internal\` だけを差し替えます。`_internal\` は、古いものを消してから新しいものを写します（上書きでは古いファイルが残るため）。`appconfig.json`・`logs\`・`out\` はそのまま残します。
 
 ## appconfig.json
 
@@ -41,29 +43,44 @@ SQL Server のオブジェクト（表・ビュー・プロシージャなど）
 - 列の照合順序（COLLATE）は、移行元の DB の既定の照合順序と比べ、違うときだけ書きます。
 - データ入替の間、グローバル一時表（`##swap_…`）は tempdb を使えるほかの利用者からも見えます。
 
-## ビルドと試験に要るもの
+## 開発に要るもの
 
-- [uv](https://docs.astral.sh/uv/) と Python 3.13（`uv` が `pyproject.toml` の版をそろえます）。
+- Windows と Python 3.13。`py -3.13`（Python ランチャー）を優先し、ランチャーが無い端末では PATH の `python` を使います（3.13 系でなければ止まります）。
 - 結合試験には、LocalDB（`sqllocaldb`）と `sqlcmd` も要ります。
+
+作りは python-tools（pdftosvg・graph-editor）にそろえています。設計は `docs/superpowers/specs/2026-12-07-sqltool-build-design.md` にあります。
+
+| bat | すること |
+|---|---|
+| `setup-dev.bat` | 開発用の `.venv` を作り、`requirements.txt` と `dev-requirements.txt` を入れる。`--clean` で作り直す |
+| `run.bat` | `.venv` の Python で、ソースのまま起動する |
+| `scripts\build.bat` | ビルド用の `.venv-build` を作り、`dist\SqlTool\` を作る |
+
+最初に一度 `setup-dev.bat` を流します。2 回目からは、requirements が変わっていなければ導入を省きます。`run.bat` と `build.bat` は、`.venv` が無いときや、requirements が `.venv` を作ったときから変わっているとき（`.venv\sqltool-setup.json` の記録と比べます）は、`setup-dev.bat` の実行を促して止まります。グローバルの Python では動きません。
+
+版は、間接の依存も含めて全部を `requirements.txt`（exe に入れるものと PyInstaller）と `dev-requirements.txt`（試験だけに使うもの）に `==` で書いています。
 
 ## ビルド
 
-`scriptsuild.bat` をダブルクリックするか、PowerShell から流します（Git Bash では PATH の OpenSSL を拾うことがあるため）。`build.bat` は引数（`--onedir`・`--clean`）をそのまま `build.py` に渡します。
+`scripts\build.bat` をダブルクリックします。引数はそのまま `scripts\build.py` に渡ります。
 
-```powershell
-uv run python scripts/build.py            # dist\SqlTool.exe（onefile）
-uv run python scripts/build.py --onedir   # dist\SqlTool\（onedir）
+```bat
+scripts\build.bat              rem dist\SqlTool\ を作る
+scripts\build.bat clean        rem .venv-build・build\・dist\SqlTool\ を作り直してから作る
+scripts\build.bat --no-pause   rem 最後に止まらない
 ```
 
-ビルドは隔離した `.venv-build` で行い、終わると exe の大きさと SHA-256 を表示します。`QT_QPA_PLATFORM=offscreen` で `dist\SqlTool.exe --smoke` を流すと、窓を出さずに画面を読み込み、警告が 0 件なら終了コード 0 で終わります。
+ビルドは隔離した `.venv-build` で行い、PyInstaller の設定は `packaging\sqltool.spec` です。出来上がりは onedir（`dist\SqlTool\SqlTool.exe` と `_internal\`）です。ビルドの後で、できた exe を `--smoke` で起動し（窓を出さずに画面を読み込みます）、QML の警告が 0 件でなければビルドを失敗にします。PyInstaller の出力の全文は `build\build.log` に残ります。
 
-自前ポータル（`selfportal/client`）のビルドとの違いは、QML を Qt のリソースにせず、`qml\` をファイルのまま exe に同梱することです。`gen_qml_rc.py` の手順はありません。
+QML は Qt のリソースにせず、`qml\` をファイルのまま `_internal\` に同梱します。
 
 ## 試験
 
-メモリの少ない端末でも流せるよう、単体試験と結合試験は分けて流します。Git Bash から流してください。
+メモリの少ない端末でも流せるよう、単体試験と結合試験は分けて流します。
 
-```bash
-uv run pytest -q          # 単体試験（LocalDB を使わない）
-uv run pytest -q -m db    # 結合試験（LocalDB のインスタンス sqltool_src・sqltool_dst を作って使う）
+```bat
+.venv\Scripts\python.exe -m pytest -q          rem 単体試験（LocalDB を使わない）
+.venv\Scripts\python.exe -m pytest -q -m db    rem 結合試験（LocalDB のインスタンス sqltool_src・sqltool_dst を作って使う）
 ```
+
+CI と Git のフックは置いていません。試験は手元で流します。

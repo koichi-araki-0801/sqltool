@@ -5,7 +5,7 @@
 ## 1. 目的
 
 SQL Server の移行元のサーバーから移行先のサーバーへ、オブジェクトの定義と表のデータを移すデスクトップツールを作る。
-Qt6（PySide6＋QML）で画面を作り、PyInstaller で 1 つの exe に固める。
+Qt6（PySide6＋QML）で画面を作り、PyInstaller で exe に固める（onedir。11 章）。
 社内 OA の端末で、ログインの画面なしに使える汎用のツールにする（接続は Windows 認証）。
 
 euc-poc（EUC 生産性基盤 PoC）の統制とは無関係の独立したツールで、置き場所は `C:\Users\caads\sqltool`。
@@ -238,7 +238,7 @@ exe と同じフォルダの `appconfig.json` を読む。画面には名前を�
 ## 11. 作り
 
 - Python 3.13、PySide6-Essentials 6.12.1（自前ポータルと同じ版）、pyodbc、openpyxl。版は `==` で固定する。
-- PyInstaller の onefile で exe にする。exe は git に入れない。PySide6 は LGPL なので、ライセンスの文を exe と一緒に配る。
+- PyInstaller の onedir（`dist\SqlTool\`）で固める。exe は git に入れない。（初めは onefile と uv だったが、2026-12-07 に python-tools の形〈`setup-dev.bat`・`run.bat`・`scripts\build.bat`・`requirements.txt`・onedir〉に替えた。`docs/superpowers/specs/2026-12-07-sqltool-build-design.md`）PySide6 は LGPL なので、ライセンスの文を exe と一緒に配る。
 - 構成の案：画面（`qml/SqlTool/`）、Python の橋渡し（設定・Excel・ログ・クリップボード）、対象の解決、抽出、反映、入替（bcp の呼び出し）、差分、ログ。SQL を組み立てる部分は画面から切り離し、単体で試験できるようにする。
 - DB の処理は別スレッドで行い、画面を止めない。進み具合と中止は、そのスレッドと合図でやり取りする。
 
