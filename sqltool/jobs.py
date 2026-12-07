@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pyodbc
+
 from sqltool import apply, catalog, runner, scripter, sqltext, swap
 from sqltool.catalog import Target
 from sqltool.config import Server
@@ -76,7 +78,11 @@ def resolve_ordered(conns: Conns, rows: list[TargetRow], log: Log) -> tuple[list
     for t in targets:
         by_db.setdefault(t.src.db, []).append(t.object_id)
     for database, ids in by_db.items():
-        deps.update(catalog.load_dependencies(conns.get("src", database), ids))
+        try:
+            deps.update(catalog.load_dependencies(conns.get("src", database), ids))
+        except pyodbc.Error as e:
+            # 依存の表（sys.sql_expression_dependencies）を読む権限が無い環境がある。順番は便宜なので、止めずに入力の順で流す
+            log("WARN", f"{database}：依存関係を読めないため、この DB のオブジェクトは入力の順に流します：{catalog._driver_message(e)}")
     ordered, cycle = catalog.order_by_dependencies(targets, deps)
     if cycle:
         log("WARN", CYCLE_WARN)
