@@ -89,8 +89,8 @@ def stub_scripts(monkeypatch):
     return box
 
 
-def _preview(qtbot, bridge, rows, src=0, dst=0):
-    with qtbot.waitSignal(bridge.previewReady, timeout=5000) as blocker:
+def _preview(qtbot, bridge, rows, src=0, dst=0, timeout=5000):
+    with qtbot.waitSignal(bridge.previewReady, timeout=timeout) as blocker:
         assert bridge.preview(src, dst, rows) is True
     return blocker.args[0]
 
@@ -456,7 +456,7 @@ def test_preview_table_checks_against_localdb(qtbot, src_server, dst_server, dst
     d.commit()
     b = _localdb_bridge(tmp_path, src_server, dst_server)
     res = _preview(qtbot, b, [["SqltoolA.dbo.顧客", "", False], ["SqltoolA.dbo.Fee", "", False],
-                              ["SqltoolA.dbo.Price", "", False]])
+                              ["SqltoolA.dbo.Price", "", False]], timeout=60000)  # LocalDB に実際につなぐので長めに待つ
     by = {i["dst"].split(" : ")[1]: i for i in res["items"]}
     assert by["SqltoolA.dbo.顧客"]["columnsDiffer"] is True  # 型だけが違う
     assert by["SqltoolA.dbo.顧客"]["tableDiffers"] is True
