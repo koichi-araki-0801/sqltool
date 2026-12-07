@@ -1,21 +1,25 @@
 # -*- mode: python ; coding: utf-8 -*-
-# SQL 移行ツールを固める。既定は onefile、環境変数 ST_ONEDIR=1 で onedir。
+# SQL 移行ツールを onedir で固める（dist\SqlTool\SqlTool.exe と _internal\）。scripts\build.py から呼ぶ。
 # PySide6 の配下は使うものだけを残す（keep）。PySide6 の外（Python 本体・pyodbc など）は全部残す。
 import os
 import sys
 
-ONEDIR = os.environ.get("ST_ONEDIR") == "1"
-
-sys.path.insert(0, SPECPATH)  # noqa: F821  （PyInstaller が渡す）
+ROOT = os.path.dirname(SPECPATH)  # noqa: F821  （SPECPATH は PyInstaller が渡す。この spec は packaging\ にある）
+sys.path.insert(0, SPECPATH)  # noqa: F821
 from spec_keep import keep  # noqa: E402
 
 
+def here(*parts):
+    return os.path.join(ROOT, *parts)
+
+
 a = Analysis(
-    ["run.py"],
-    pathex=[],
+    [here("run.py")],
+    pathex=[ROOT],
     binaries=[],
     # QML は Qt のリソースにせず、ファイルのまま同梱する（作り方を簡単にするため）。
-    datas=[("qml", "qml"), ("licenses", "licenses"), ("resources/sqltool.ico", "resources")],
+    datas=[(here("qml"), "qml"), (here("licenses"), "licenses"),
+           (here("resources", "sqltool.ico"), "resources")],
     hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],
@@ -30,11 +34,7 @@ _after = sum(os.path.getsize(s) for _, s, _ in a.binaries + a.datas if os.path.i
 print(f"ST_COLLECTED_BYTES before={_before} after={_after}")
 pyz = PYZ(a.pure)
 
-if ONEDIR:
-    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="SqlTool", debug=False,
-              strip=False, upx=False, console=False, icon="resources/sqltool.ico")
-    coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="SqlTool")
-else:
-    exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="SqlTool", debug=False,
-              strip=False, upx=False, runtime_tmpdir=None, console=False,
-              icon="resources/sqltool.ico")
+# upx は使わない（Qt の DLL を壊すことがあり、ウイルス対策ソフトの誤検知も増えるため）。
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="SqlTool", debug=False,
+          strip=False, upx=False, console=False, icon=here("resources", "sqltool.ico"))
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="SqlTool")
