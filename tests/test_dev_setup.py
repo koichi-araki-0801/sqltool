@@ -70,3 +70,23 @@ def test_pinned_files_have_only_exact_pins():
         assert lines, n
         for line in lines:
             assert re.fullmatch(r"[A-Za-z0-9_.\-]+==[A-Za-z0-9_.]+( ;.*)?", line), line
+
+
+def test_clean_clears_stamp_before_removing_venv(tmp_path, monkeypatch, capsys):
+    for n in dev_venv.REQUIREMENTS:
+        (tmp_path / n).write_text("x==1\n", encoding="utf-8")
+    (tmp_path / ".venv").mkdir()
+    stamp = tmp_path / ".venv" / dev_venv.STAMP_NAME
+    stamp.write_text(json.dumps(dev_venv.current_digests(tmp_path)), encoding="utf-8")
+    monkeypatch.setattr(setup_dev, "ROOT", tmp_path)
+    monkeypatch.setattr(setup_dev, "VENV", tmp_path / ".venv")
+    monkeypatch.setattr(setup_dev, "find_base_python", lambda: ["python"])
+    monkeypatch.setattr(setup_dev, "require_313", lambda cmd: None)
+
+    def locked(path, *a, **k):
+        raise PermissionError("使用中")
+    monkeypatch.setattr(setup_dev.shutil, "rmtree", locked)
+    assert setup_dev.main(["--clean"]) == 1
+    assert not stamp.exists()
+    assert dev_venv.check(tmp_path) is not None
+    assert "使用中" in capsys.readouterr().err

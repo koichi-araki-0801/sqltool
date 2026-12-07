@@ -38,3 +38,13 @@ def test_failed_smoke_fails_the_build(monkeypatch):
     monkeypatch.setattr(build.subprocess, "run",
                         lambda *a, **k: subprocess.CompletedProcess(a, 1, "smoke: QML の警告 1 件", ""))
     assert build.build(argparse.Namespace(clean=False, no_pause=True)) != 0
+
+
+def test_main_pauses_and_fails_when_build_raises(monkeypatch):
+    def boom(args):
+        raise PermissionError("dist\SqlTool\SqlTool.exe を使用中")
+    paused = []
+    monkeypatch.setattr(build, "build", boom)
+    monkeypatch.setattr("builtins.input", lambda *a: paused.append(True))
+    assert build.main([]) == 1
+    assert paused == [True]

@@ -62,8 +62,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.clean and dev_venv.check(ROOT) is None:
         print(".venv は最新です（導入を省きます）")
         return 0
+    # 先に記録を消す。消す途中で失敗しても（起動中のアプリが DLL を掴んでいるときなど）、
+    # 中身が欠けた .venv が「最新」と判定されないようにするため。
+    dev_venv.stamp_path(ROOT).unlink(missing_ok=True)
     if VENV.exists():
-        shutil.rmtree(VENV)
+        try:
+            shutil.rmtree(VENV)
+        except OSError as e:
+            print(f"[エラー] .venv を消せません（{e}）。.venv の Python を使っているアプリや窓を閉じてから、"
+                  "もう一度流してください。", file=sys.stderr)
+            return 1
     try:
         run([*base, "-m", "venv", str(VENV)])
         py = str(VENV / "Scripts" / "python.exe")

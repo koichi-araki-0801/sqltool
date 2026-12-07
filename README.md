@@ -65,9 +65,12 @@ SQL Server のオブジェクト（表・ビュー・プロシージャなど）
 `scripts\build.bat` をダブルクリックします。引数はそのまま `scripts\build.py` に渡ります。
 
 ```bat
-scripts\build.bat              rem dist\SqlTool\ を作る
-scripts\build.bat clean        rem .venv-build・build\・dist\SqlTool\ を作り直してから作る
-scripts\build.bat --no-pause   rem 最後に止まらない
+rem dist\SqlTool\ を作る
+scripts\build.bat
+rem .venv-build・build\・dist\SqlTool\ を作り直してから作る（requirements から消した依存も残らない）
+scripts\build.bat clean
+rem 最後に止まらない
+scripts\build.bat --no-pause
 ```
 
 ビルドは隔離した `.venv-build` で行い、PyInstaller の設定は `packaging\sqltool.spec` です。出来上がりは onedir（`dist\SqlTool\SqlTool.exe` と `_internal\`）です。ビルドの後で、できた exe を `--smoke` で起動し（窓を出さずに画面を読み込みます）、QML の警告が 0 件でなければビルドを失敗にします。PyInstaller の出力の全文は `build\build.log` に残ります。
@@ -79,8 +82,10 @@ QML は Qt のリソースにせず、`qml\` をファイルのまま `_internal
 メモリの少ない端末でも流せるよう、単体試験と結合試験は分けて流します。
 
 ```bat
-.venv\Scripts\python.exe -m pytest -q          rem 単体試験（LocalDB を使わない）
-.venv\Scripts\python.exe -m pytest -q -m db    rem 結合試験（LocalDB のインスタンス sqltool_src・sqltool_dst を作って使う）
+rem 単体試験（LocalDB を使わない）
+.venv\Scripts\python.exe -m pytest -q
+rem 結合試験（LocalDB のインスタンス sqltool_src・sqltool_dst を作って使う）
+.venv\Scripts\python.exe -m pytest -q -m db
 ```
 
 CI と Git のフックは置いていません。試験は手元で流します。

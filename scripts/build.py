@@ -104,9 +104,15 @@ def build(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    rc = build(args)
-    if not args.no_pause:
-        input("Enter で閉じます…")
+    rc = 1
+    try:
+        rc = build(args)
+    except (Exception, SystemExit) as e:  # require_313 は SystemExit で止まる
+        print(f"[エラー] ビルドが止まりました：{e}")
+    finally:
+        # ダブルクリックで流したときに、成否を読む前に窓が閉じないようにする
+        if not args.no_pause:
+            input("Enter で閉じます…")
     return rc
 
 
