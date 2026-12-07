@@ -1,0 +1,9 @@
+# 開発・試験だけに要る依存（ビルド用の .venv-build には入れない）。
+# 版は間接の依存も含めて == で完全固定する。packaging は requirements.txt 側にある。
+pytest==9.2.0
+pytest-qt==4.5.0
+colorama==0.4.6
+iniconfig==2.3.1
+pluggy==1.7.0
+pygments==2.21.0
+typing-extensions==4.16.0

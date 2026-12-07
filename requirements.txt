@@ -1,0 +1,15 @@
+# SqlTool の exe の実行とビルドに要る依存。
+# scripts\build.py がビルド用の .venv-build へ、setup-dev.bat が開発用の .venv へ入れる。
+# 版は間接の依存も含めて == で完全固定する（設計書 docs/superpowers/specs/2026-12-07-sqltool-build-design.md）。
+PySide6-Essentials==6.12.1
+shiboken6==6.12.1
+pyodbc==5.5.0
+openpyxl==3.1.5
+et-xmlfile==2.0.0
+pyinstaller==6.22.3
+altgraph==0.17.5
+packaging==26.4
+pefile==2024.8.26
+pyinstaller-hooks-contrib==2026.10
+pywin32-ctypes==0.2.3
+setuptools==84.2.1
