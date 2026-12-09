@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from sqltool import apply, catalog, jobs, model, runner, scripter
+from sqltool import apply, catalog, jobs, model, runner
 from sqltool.bridge import Bridge
 from sqltool.model import ObjName, TargetRow
 from sqltool.runner import Summary
@@ -74,9 +74,9 @@ def stub_resolve(monkeypatch):
 def stub_scripts(monkeypatch):
     """移行元・移行先の定義、権限、移行先の列を名前で差し替える。"""
     box = {"src": {}, "dst": {}, "perms": {}, "missing": [], "dst_cols": {}, "types_differ": set()}
-    monkeypatch.setattr(scripter, "script_for", lambda conn, t: box["src"][t.src.name])
+    monkeypatch.setattr(catalog, "script_for", lambda conn, t: box["src"][t.src.name])
     monkeypatch.setattr(apply, "current_script", lambda conn, t: box["dst"].get(t.dst.name))
-    monkeypatch.setattr(scripter, "permissions", lambda conn, t: box["perms"].get(t.src.name, []))
+    monkeypatch.setattr(catalog, "permissions", lambda conn, t: box["perms"].get(t.src.name, []))
     monkeypatch.setattr(apply, "missing_principals", lambda conn, perms: list(box["missing"]) if perms else [])
     monkeypatch.setattr(jobs, "dst_columns", lambda conn, t: box["dst_cols"].get(t.dst.name, []))
     monkeypatch.setattr(jobs, "types_differ", lambda sconn, dconn, t: t.dst.name in box["types_differ"])
@@ -139,7 +139,7 @@ def test_bridge_preview_reports_missing_principals_and_columns(qtbot, bridge, st
     stub_scripts["src"] = {"Fee": "T", "v_Fee": "V"}
     stub_scripts["dst"] = {"Fee": "T"}
     stub_scripts["dst_cols"] = {"Fee": ["a"]}
-    stub_scripts["perms"] = {"v_Fee": [scripter.Permission("GRANT", "SELECT", "role_read", ())]}
+    stub_scripts["perms"] = {"v_Fee": [catalog.Permission("GRANT", "SELECT", "role_read", ())]}
     stub_scripts["missing"] = ["role_read"]
     res = _preview(qtbot, bridge, [["D.dbo.Fee", "", True]])
     fee, view = res["items"]

@@ -208,7 +208,7 @@ def test_run_src_connections_are_autocommit(tmp_path, monkeypatch):
         seen.append((server.server, autocommit))
         return Conn()
 
-    monkeypatch.setattr(runner.db, "connect", fake_connect)
+    monkeypatch.setattr(runner.catalog, "connect", fake_connect)
     monkeypatch.setattr(runner.apply, "apply_object", lambda *a: runner.apply.Outcome("ok", []))
     runner.run(Server("a"), Server("b"), [Step("反映", _t())], _ops(), tmp_path, lambda k, m: None,
                lambda *a: None, threading.Event())

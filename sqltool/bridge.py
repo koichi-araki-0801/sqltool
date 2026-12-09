@@ -12,7 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from sqltool import db, jobs, model
+from sqltool import catalog, jobs, model
 from sqltool.model import AppConfig, ConfigError, LogFile
 from sqltool.runner import Ops
 
@@ -33,7 +33,7 @@ class Bridge(QObject):
     _doneQ = Signal(str, object)
 
     def __init__(self, config_path: Path, log_dir: Path, default_out: Path,
-                 connect: Callable = db.connect):
+                 connect: Callable = catalog.connect):
         super().__init__()
         self._log_dir = Path(log_dir)
         self._logfile = LogFile(self._log_dir)

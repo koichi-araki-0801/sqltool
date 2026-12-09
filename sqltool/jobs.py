@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pyodbc
 
-from sqltool import apply, catalog, model, runner, scripter, swap
+from sqltool import apply, catalog, model, runner, swap
 from sqltool.catalog import Target
 from sqltool.model import Server, TargetRow
 
@@ -133,7 +133,7 @@ def _item(conns: Conns, src: Server, dst: Server, t: Target, limit: int) -> tupl
     item = _base_item(src, dst, t)
     item["large"] = bool(runner.large_tables([t], limit))
     sconn = conns.get("src", t.src.db)
-    src_text = scripter.script_for(sconn, t)
+    src_text = catalog.script_for(sconn, t)
     dconn = conns.get("dst", t.dst.db)
     dst_text = apply.current_script(dconn, t)
     cmp = apply.compare(sconn, dconn, t)  # 「同じ」かどうかは反映と同じ決まりで決める
@@ -143,7 +143,7 @@ def _item(conns: Conns, src: Server, dst: Server, t: Target, limit: int) -> tupl
         item["columnsDiffer"] = (swap.columns_differ(t.columns, dst_columns(dconn, t))
                                  or types_differ(sconn, dconn, t))
     # 新規でも反映で GRANT するので、移行先の DB にいない相手は数える
-    item["missingPrincipals"] = apply.missing_principals(dconn, scripter.permissions(sconn, t))
+    item["missingPrincipals"] = apply.missing_principals(dconn, catalog.permissions(sconn, t))
     return item, _diff(src_text, dst_text, item["diff"])
 
 

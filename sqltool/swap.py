@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pyodbc
 
-from sqltool import bcp, db, model
+from sqltool import bcp, catalog, model
 from sqltool.apply import Outcome
 from sqltool.catalog import Target
 from sqltool.model import ObjName, Server
@@ -93,7 +93,7 @@ def _mismatch(src: Server, cur, t: Target, dst_names: list[str]) -> str | None:
     d = t.dst.display()
     if columns_differ(t.columns, dst_names):
         return f"{d}：移行元と列が違うため入替しません"
-    sconn = db.connect(src, t.src.db, autocommit=True)
+    sconn = catalog.connect(src, t.src.db, autocommit=True)
     try:
         src_types = column_types(sconn.cursor(), t.src)
     finally:
@@ -131,7 +131,7 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
     temp = temp_name(t.dst)
     conn = None
     try:
-        conn = db.connect(dst, t.dst.db)
+        conn = catalog.connect(dst, t.dst.db)
         cur = conn.cursor()
         if _table_missing(cur, t):
             return _missing_outcome(t, dry_run)
@@ -211,7 +211,7 @@ def check_table(src: Server, dst: Server, t: Target) -> Outcome:
     d = t.dst.display()
     conn = sconn = None
     try:
-        conn = db.connect(dst, t.dst.db, autocommit=True)
+        conn = catalog.connect(dst, t.dst.db, autocommit=True)
         cur = conn.cursor()
         if _table_missing(cur, t):
             return _missing_outcome(t, True)
@@ -219,7 +219,7 @@ def check_table(src: Server, dst: Server, t: Target) -> Outcome:
         if bad:
             return Outcome("error", [("ERROR", bad)])
         m = _count(cur, t.dst.three_part())
-        sconn = db.connect(src, t.src.db, autocommit=True)
+        sconn = catalog.connect(src, t.src.db, autocommit=True)
         n = _count(sconn.cursor(), t.src.three_part())
         return Outcome("skip", [("INFO", f"{d}：確認だけ行いました（移行元 {n} 行・移行先 {m} 行。"
                                          "本番の dry-run のため入替は流しません）")])

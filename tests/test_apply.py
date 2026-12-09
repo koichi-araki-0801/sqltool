@@ -153,9 +153,9 @@ def test_apply_renamed_destination(src_conn, dst_conn, tmp_path):
 
 
 def test_missing_principals(src_conn, dst_conn):
-    from sqltool import scripter
+    from sqltool import catalog
     t = _target(src_conn, "usp_Fee")
-    perms = scripter.permissions(src_conn("SqltoolA"), t)
+    perms = catalog.permissions(src_conn("SqltoolA"), t)
     assert apply.missing_principals(dst_conn("SqltoolA"), perms) == ["role_only_src"]
 
 
@@ -208,7 +208,7 @@ def test_apply_different_state_counts_as_different(src_conn, dst_conn, tmp_path)
 
 
 def test_apply_later_grant_failure_rolls_back_definition(src_conn, dst_conn, tmp_path, monkeypatch):
-    monkeypatch.setattr(apply.scripter, "grant_sql", lambda p, two: "GRANT BOGUS ON NOWHERE TO NOONE;")
+    monkeypatch.setattr(apply.catalog, "grant_sql", lambda p, two: "GRANT BOGUS ON NOWHERE TO NOONE;")
     out, _ = _run(src_conn, dst_conn, "v_Fee", tmp_path)
     assert out.status == "error"
     assert out.messages[-1][1].startswith("SqltoolA.dbo.v_Fee：反映に失敗しました（ROLLBACK しました）：")

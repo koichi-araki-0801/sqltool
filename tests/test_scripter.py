@@ -3,9 +3,9 @@ import re
 
 import pytest
 
-from sqltool import catalog, scripter
+from sqltool import catalog
 from sqltool.model import ObjName, TargetRow
-from sqltool.scripter import Permission
+from sqltool.catalog import Permission
 
 
 def _target(src_conn, name, dst=None):
@@ -28,13 +28,13 @@ def _batches(script):
 
 
 def test_grant_sql_variants():
-    assert scripter.grant_sql(Permission("GRANT", "SELECT", "role_read", ()), "[dbo].[v]") == \
+    assert catalog.grant_sql(Permission("GRANT", "SELECT", "role_read", ()), "[dbo].[v]") == \
         "GRANT SELECT ON [dbo].[v] TO [role_read];"
-    assert scripter.grant_sql(Permission("GRANT", "SELECT", "r", ("c1", "c2")), "[dbo].[t]") == \
+    assert catalog.grant_sql(Permission("GRANT", "SELECT", "r", ("c1", "c2")), "[dbo].[t]") == \
         "GRANT SELECT ON [dbo].[t] ([c1], [c2]) TO [r];"
-    assert scripter.grant_sql(Permission("GRANT_WITH_GRANT_OPTION", "EXECUTE", "r", ()), "[dbo].[p]") == \
+    assert catalog.grant_sql(Permission("GRANT_WITH_GRANT_OPTION", "EXECUTE", "r", ()), "[dbo].[p]") == \
         "GRANT EXECUTE ON [dbo].[p] TO [r] WITH GRANT OPTION;"
-    assert scripter.grant_sql(Permission("DENY", "DELETE", "r]x", ()), "[dbo].[t]") == \
+    assert catalog.grant_sql(Permission("DENY", "DELETE", "r]x", ()), "[dbo].[t]") == \
         "DENY DELETE ON [dbo].[t] TO [r]]x];"
 
 
@@ -45,16 +45,16 @@ def test_module_create_or_alter(src_conn):
                        ("v_Fee", "CREATE OR ALTER VIEW [dbo].[v_Fee]"),
                        ("fn_Rate", "CREATE OR ALTER FUNCTION [dbo].[fn_Rate]"),
                        ("tr_Log_T", "CREATE OR ALTER TRIGGER [dbo].[tr_Log_T]")):
-        text = scripter.module_definition(c, _target(c, name))
+        text = catalog.module_definition(c, _target(c, name))
         assert text.startswith(head), text[:80]
-    assert "ON dbo.Log_T" in scripter.module_definition(c, _target(c, "tr_Log_T"))
+    assert "ON dbo.Log_T" in catalog.module_definition(c, _target(c, "tr_Log_T"))
 
 
 @pytest.mark.db
 def test_module_renamed_to_dst(src_conn):
     c = src_conn("SqltoolA")
     t = _target(c, "usp_Fee", ObjName("SqltoolA", "dbo", "usp_Fee_new"))
-    assert scripter.module_definition(c, t).startswith("CREATE OR ALTER PROCEDURE [dbo].[usp_Fee_new]")
+    assert catalog.module_definition(c, t).startswith("CREATE OR ALTER PROCEDURE [dbo].[usp_Fee_new]")
 
 
 @pytest.mark.parametrize("text,expected", [
@@ -68,24 +68,24 @@ def test_module_renamed_to_dst(src_conn):
     ("CREATE PROCEDURE [名 前]]x] AS select 1", "CREATE OR ALTER PROCEDURE [D].[X] AS select 1"),
 ])
 def test_rewrite_definition(text, expected):
-    assert scripter.rewrite_definition(text, ObjName("DB", "D", "X"), "src") == expected
+    assert catalog.rewrite_definition(text, ObjName("DB", "D", "X"), "src") == expected
 
 
 def test_rewrite_definition_unparsable():
-    with pytest.raises(scripter.ScriptError, match="定義を取得できません"):
-        scripter.rewrite_definition(None, ObjName("DB", "D", "X"), "DB.dbo.x")
-    with pytest.raises(scripter.ScriptError):
-        scripter.rewrite_definition("-- nothing here", ObjName("DB", "D", "X"), "DB.dbo.x")
+    with pytest.raises(catalog.ScriptError, match="定義を取得できません"):
+        catalog.rewrite_definition(None, ObjName("DB", "D", "X"), "DB.dbo.x")
+    with pytest.raises(catalog.ScriptError):
+        catalog.rewrite_definition("-- nothing here", ObjName("DB", "D", "X"), "DB.dbo.x")
 
 
 @pytest.mark.db
 def test_table_ddl_runs_on_empty_db(src_conn, dst_conn):
     sc = src_conn("SqltoolA")
     t = _target(sc, "Fee", ObjName("SqltoolEmpty", "dbo", "Fee"))
-    ddl = scripter.table_ddl(sc, t)
+    ddl = catalog.table_ddl(sc, t)
     assert "FOREIGN KEY" not in ddl
     dc = dst_conn("SqltoolEmpty")
-    for b in _batches(scripter.script_for(sc, t)):
+    for b in _batches(catalog.script_for(sc, t)):
         dc.cursor().execute(b)
     dc.commit()
 
@@ -120,7 +120,7 @@ def test_table_ddl_types(src_conn, dst_conn):
     sc.commit()
     t = _target(sc, "Ty", ObjName("SqltoolEmpty", "dbo", "Ty"))
     dc = dst_conn("SqltoolEmpty")
-    for b in _batches(scripter.script_for(sc, t)):
+    for b in _batches(catalog.script_for(sc, t)):
         dc.cursor().execute(b)
     dc.commit()
     q = ("SELECT c.name, ty.name, c.max_length, c.precision, c.scale, c.is_nullable, c.collation_name, "
@@ -144,9 +144,9 @@ def test_table_ddl_types(src_conn, dst_conn):
 @pytest.mark.db
 def test_permissions_listed(src_conn):
     c = src_conn("SqltoolA")
-    perms = scripter.permissions(c, _target(c, "v_Fee"))
+    perms = catalog.permissions(c, _target(c, "v_Fee"))
     assert perms == [Permission("GRANT", "SELECT", "role_read", ())]
-    perms = scripter.permissions(c, _target(c, "usp_Fee"))
+    perms = catalog.permissions(c, _target(c, "usp_Fee"))
     assert perms == [Permission("GRANT", "EXECUTE", "role_only_src", ())]
 
 
@@ -156,7 +156,7 @@ def test_permissions_column_and_deny(src_conn):
     c.cursor().execute("GRANT SELECT ON dbo.Fee (FeeId, Amount) TO role_read WITH GRANT OPTION;"
                        "DENY DELETE ON dbo.Fee TO role_read;")
     c.commit()
-    perms = scripter.permissions(c, _target(c, "Fee"))
+    perms = catalog.permissions(c, _target(c, "Fee"))
     assert perms == [Permission("DENY", "DELETE", "role_read", ()),
                      Permission("GRANT_WITH_GRANT_OPTION", "SELECT", "role_read", ("FeeId", "Amount"))]
 
@@ -165,18 +165,18 @@ def test_permissions_column_and_deny(src_conn):
 def test_script_for_module_with_grants(src_conn):
     c = src_conn("SqltoolA")
     t = _target(c, "v_Fee", ObjName("SqltoolB", "dbo", "v_Fee2"))
-    text = scripter.script_for(c, t)
+    text = catalog.script_for(c, t)
     assert text.startswith("USE [SqltoolB];\nGO\nSET ANSI_NULLS ON;\nGO\nSET QUOTED_IDENTIFIER ON;\nGO\nCREATE OR ALTER VIEW [dbo].[v_Fee2]")
     assert "\r\n" not in text.split("\nGO\n")[0]
     assert text.endswith("\nGO\nGRANT SELECT ON [dbo].[v_Fee2] TO [role_read];\nGO\n")
-    assert scripter.script_for(c, _target(c, "Price")).endswith(");\nGO\n")
+    assert catalog.script_for(c, _target(c, "Price")).endswith(");\nGO\n")
 
 
 @pytest.mark.db
 def test_extract_japanese_name(src_conn, tmp_path):
     c = src_conn("SqltoolA")
     t = _target(c, "顧客")
-    path = scripter.write_extract(tmp_path, t, scripter.script_for(c, t))
+    path = catalog.write_extract(tmp_path, t, catalog.script_for(c, t))
     assert path == tmp_path / "extract" / "SqltoolA.dbo.顧客.sql"
     raw = path.read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf")
@@ -192,7 +192,7 @@ def test_table_ddl_keeps_clr_columns(src_conn, dst_conn):
     sc.commit()
     t = _target(sc, "Clr", ObjName("SqltoolEmpty", "dbo", "Clr"))
     dc = dst_conn("SqltoolEmpty")
-    for b in _batches(scripter.script_for(sc, t)):
+    for b in _batches(catalog.script_for(sc, t)):
         dc.cursor().execute(b)
     dc.commit()
     q = ("SELECT c.name, ty.name FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
@@ -209,7 +209,7 @@ def test_module_keeps_set_options(src_conn, dst_conn):
         "SET QUOTED_IDENTIFIER OFF; EXEC(N'CREATE PROCEDURE dbo.usp_Q AS SELECT \"abc\" AS v;');")
     sc.commit()
     t = _target(sc, "usp_Q", ObjName("SqltoolEmpty", "dbo", "usp_Q"))
-    text = scripter.script_for(sc, t)
+    text = catalog.script_for(sc, t)
     assert "SET QUOTED_IDENTIFIER OFF;" in text
     dc = dst_conn("SqltoolEmpty")
     for b in _batches(text):

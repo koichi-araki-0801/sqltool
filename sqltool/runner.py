@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from sqltool import apply, db, scripter, swap
+from sqltool import apply, catalog, swap
 from sqltool.catalog import Target
 from sqltool.model import Server
 
@@ -89,7 +89,7 @@ def run(cfg_src: Server, cfg_dst: Server, steps: list[Step], ops: Ops, out_dir: 
     def conn_for(side: str, server: Server, database: str):
         key = (side, database)
         if key not in conns:
-            conns[key] = db.connect(server, database, autocommit=(side == "src"))  # 移行元は読むだけ
+            conns[key] = catalog.connect(server, database, autocommit=(side == "src"))  # 移行元は読むだけ
         return conns[key]
 
     ok = error = skip = done = 0
@@ -108,8 +108,8 @@ def run(cfg_src: Server, cfg_dst: Server, steps: list[Step], ops: Ops, out_dir: 
                     log("WARN", f"{t.dst.display()}：反映に失敗したため入替を飛ばします")
                     status = "skip"
                 elif step.op == "抽出":
-                    text = scripter.script_for(conn_for("src", cfg_src, t.src.db), t)
-                    path = scripter.write_extract(folder, t, text)
+                    text = catalog.script_for(conn_for("src", cfg_src, t.src.db), t)
+                    path = catalog.write_extract(folder, t, text)
                     log("INFO", f"{t.src.display()}：抽出しました（{path}）")
                     status = "ok"
                 else:

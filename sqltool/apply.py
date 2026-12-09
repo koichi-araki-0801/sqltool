@@ -3,9 +3,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqltool import model, scripter
-from sqltool.catalog import KINDS, Target
-from sqltool.scripter import Permission, ScriptError
+from sqltool import catalog, model
+from sqltool.catalog import KINDS, Permission, ScriptError, Target
 
 _USE_ONLY = re.compile(r"(?is)\A\s*USE\s+(?:\[(?:[^\]]|\]\])*\]|\w+)\s*;?\s*\Z")
 _RESET_SET = "SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON;"
@@ -31,7 +30,7 @@ def _dst_target(dst_conn, t: Target) -> Target | None:
 
 def current_script(dst_conn, t: Target) -> str | None:
     d = _dst_target(dst_conn, t)
-    return None if d is None else scripter.script_for(dst_conn, d)
+    return None if d is None else catalog.script_for(dst_conn, d)
 
 
 def missing_principals(dst_conn, perms: list[Permission]) -> list[str]:
@@ -99,15 +98,15 @@ class _State:
 
 
 def _state(src_conn, dst_conn, t: Target) -> _State:
-    src_def = scripter.definition_script(src_conn, t)
-    src_perms = scripter.permissions(src_conn, t)
+    src_def = catalog.definition_script(src_conn, t)
+    src_perms = catalog.permissions(src_conn, t)
     missing = set(missing_principals(dst_conn, src_perms))
     row = _dst_row(dst_conn, t)
     dst = _dst_target(dst_conn, t)
     st = _State(t, src_def, src_perms, missing, row, dst, None, [])
     if dst is not None and not st.foreign:
-        st.dst_def = scripter.definition_script(dst_conn, dst)
-        st.dst_perms = scripter.permissions(dst_conn, dst)
+        st.dst_def = catalog.definition_script(dst_conn, dst)
+        st.dst_perms = catalog.permissions(dst_conn, dst)
     return st
 
 
@@ -154,7 +153,7 @@ def _apply(src_conn, dst_conn, t, folder, dry_run, name, msgs) -> Outcome:
 
     def skipped_warn(p: Permission) -> str:
         return (f"{name}：移行先に {p.grantee} が無いため、権限の文を飛ばしました"
-                f"（{scripter.grant_sql(p, t.dst.two_part())}）")
+                f"（{catalog.grant_sql(p, t.dst.two_part())}）")
 
     pre = [("WARN", skipped_warn(p)) for p in st.src_perms if p.grantee in st.missing]
     if st.foreign:
@@ -164,7 +163,7 @@ def _apply(src_conn, dst_conn, t, folder, dry_run, name, msgs) -> Outcome:
 
     definition_same = st.definition_same
     if st.dst is not None:
-        path = _write_backup(folder, t, scripter.script_for(dst_conn, st.dst))
+        path = _write_backup(folder, t, catalog.script_for(dst_conn, st.dst))
         pre.append(("INFO", f"{name}：退避しました（{path}）"))
         if t.kind == "表" and not definition_same:
             dst_conn.rollback()
@@ -175,7 +174,7 @@ def _apply(src_conn, dst_conn, t, folder, dry_run, name, msgs) -> Outcome:
     extras = [p for p in st.dst_perms if p not in st.src_perms and _perm_key(p) not in replaced]
     extra_msgs = []
     if extras:
-        stmts = " ".join(scripter.grant_sql(p, t.dst.two_part()) for p in extras)
+        stmts = " ".join(catalog.grant_sql(p, t.dst.two_part()) for p in extras)
         extra_msgs = [("INFO", f"{name}：移行先にだけある権限があります（取り消しはしません）：{stmts}")]
 
     if definition_same and not to_grant:
@@ -190,7 +189,7 @@ def _apply(src_conn, dst_conn, t, folder, dry_run, name, msgs) -> Outcome:
             _run_batches(cur, st.src_def)
         for p in to_grant:
             try:
-                _exec(cur, scripter.grant_sql(p, t.dst.two_part()))
+                _exec(cur, catalog.grant_sql(p, t.dst.two_part()))
             except Exception as e:
                 if "(15151)" not in str(e):
                     raise
