@@ -12,9 +12,8 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from sqltool import db, jobs, rows as rowsmod
-from sqltool.config import AppConfig, ConfigError, load_config
-from sqltool.logfile import LogFile
+from sqltool import db, jobs, model
+from sqltool.model import AppConfig, ConfigError, LogFile
 from sqltool.runner import Ops
 
 BUSY = "処理中です"
@@ -46,7 +45,7 @@ class Bridge(QObject):
         self._thread: threading.Thread | None = None
         self._config_error = ""
         try:
-            self._cfg = load_config(Path(config_path))
+            self._cfg = model.load_config(Path(config_path))
         except ConfigError as e:
             self._cfg = AppConfig()
             self._config_error = str(e)
@@ -118,13 +117,13 @@ class Bridge(QObject):
     @Slot(QUrl, "QVariantList", result="QVariantMap")
     def saveExcel(self, url: QUrl, rows):
         """表を Excel に書き出す。空の行は書かない。書く行が無ければ見出しだけ。"""
-        got = [rowsmod.TargetRow(str(r[0] or "").strip(), str(r[1] or "").strip(), r[2] is True) for r in rows or []]
-        return self._save(url, lambda p: rowsmod.write_excel(p, [r for r in got if r.src or r.dst]))
+        got = [model.TargetRow(str(r[0] or "").strip(), str(r[1] or "").strip(), r[2] is True) for r in rows or []]
+        return self._save(url, lambda p: model.write_excel(p, [r for r in got if r.src or r.dst]))
 
     @Slot(QUrl, result="QVariantMap")
     def saveTemplate(self, url: QUrl):
         """ひな形（見出しと見本の 1 行）を書き出す。"""
-        return self._save(url, rowsmod.write_template)
+        return self._save(url, model.write_template)
 
     @staticmethod
     def _save(url: QUrl, write) -> dict:
@@ -139,7 +138,7 @@ class Bridge(QObject):
     def loadExcel(self, url: QUrl):
         path = Path(url.toLocalFile())
         try:
-            got = rowsmod.read_excel(path)
+            got = model.read_excel(path)
             return {"ok": True, "rows": [[r.src, r.dst, r.prefix] for r in got], "name": path.name, "error": ""}
         except Exception as e:  # noqa: BLE001 - 画面に出す
             return {"ok": False, "rows": [], "name": path.name, "error": str(e)}

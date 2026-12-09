@@ -1,4 +1,4 @@
-from sqltool.names import parse_name, unbracket, quote, like_prefix, ObjName
+from sqltool.model import parse_name, unbracket, quote, like_prefix, ObjName
 import pytest
 
 def test_parse_three_part():

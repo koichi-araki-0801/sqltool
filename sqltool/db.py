@@ -1,7 +1,7 @@
 """SQL Server への接続（Windows 認証だけ）。"""
 import pyodbc
 
-from sqltool.config import Server
+from sqltool.model import Server
 
 DRIVERS = ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server", "SQL Server")
 

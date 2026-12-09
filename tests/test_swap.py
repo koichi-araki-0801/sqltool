@@ -4,8 +4,7 @@ from pathlib import Path
 import pytest
 
 from sqltool import catalog, swap
-from sqltool.names import ObjName
-from sqltool.rows import TargetRow
+from sqltool.model import ObjName, TargetRow
 
 
 def test_temp_name_safe():

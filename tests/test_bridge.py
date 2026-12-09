@@ -4,10 +4,9 @@ import threading
 
 import pytest
 
-from sqltool import apply, catalog, jobs, runner, scripter, sqltext
+from sqltool import apply, catalog, jobs, model, runner, scripter
 from sqltool.bridge import Bridge
-from sqltool.names import ObjName
-from sqltool.rows import TargetRow
+from sqltool.model import ObjName, TargetRow
 from sqltool.runner import Summary
 
 
@@ -83,7 +82,7 @@ def stub_scripts(monkeypatch):
     monkeypatch.setattr(jobs, "types_differ", lambda sconn, dconn, t: t.dst.name in box["types_differ"])
 
     def compare(sconn, dconn, t):
-        diff = sqltext.compare(box["src"][t.src.name], box["dst"].get(t.dst.name))
+        diff = model.compare_text(box["src"][t.src.name], box["dst"].get(t.dst.name))
         return apply.Comparison(diff, diff == "違う")
     monkeypatch.setattr(apply, "compare", compare)
     return box

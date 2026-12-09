@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 import pyodbc
 
-from sqltool.names import ObjName, like_prefix, parse_name
-from sqltool.rows import TargetRow
+from sqltool import model
+from sqltool.model import ObjName, TargetRow
 
 Kind = str  # "表"・"ビュー"・"プロシージャ"・"関数"・"トリガー"
 
@@ -69,7 +69,7 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
     errors: list[str] = []
     seen: set[Key] = set()
     for row in rows:
-        src = parse_name(row.src)
+        src = model.parse_name(row.src)
         try:
             if src.db not in conns:
                 conns[src.db] = src_conn_for(src.db)
@@ -80,7 +80,7 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
         try:
             cur = conn.cursor()
             if row.prefix:
-                cur.execute(_SELECT.format(cmp="LIKE ?") + " ORDER BY o.name", src.schema, like_prefix(src.name))
+                cur.execute(_SELECT.format(cmp="LIKE ?") + " ORDER BY o.name", src.schema, model.like_prefix(src.name))
             else:
                 cur.execute(_SELECT.format(cmp="= ?"), src.schema, src.name)
             found = cur.fetchall()
@@ -106,7 +106,7 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
                 continue
             seen.add(key)
             if not row.prefix and row.dst.strip():
-                t.dst = parse_name(row.dst)
+                t.dst = model.parse_name(row.dst)
             targets.append(t)
     return targets, errors
 

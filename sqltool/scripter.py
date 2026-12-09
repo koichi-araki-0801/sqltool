@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sqltool.catalog import Target
-from sqltool.names import ObjName, quote
+from sqltool import model
+from sqltool.model import ObjName
 
 
 class ScriptError(Exception):
@@ -82,20 +83,20 @@ ORDER BY ic.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id
 
 def _column_sql(r) -> str:
     if r.comp_def is not None:
-        return f"{quote(r.name)} AS {r.comp_def}" + (" PERSISTED" if r.is_persisted else "")
-    parts = [quote(r.name), _type_sql(r)]
+        return f"{model.quote(r.name)} AS {r.comp_def}" + (" PERSISTED" if r.is_persisted else "")
+    parts = [model.quote(r.name), _type_sql(r)]
     if r.collation_name and r.collation_name != r.db_coll:
         parts.append(f"COLLATE {r.collation_name}")
     if r.is_identity:
         parts.append(f"IDENTITY({r.seed},{r.inc})")
     parts.append("NULL" if r.is_nullable else "NOT NULL")
     if r.df_name:
-        parts.append(f"CONSTRAINT {quote(r.df_name)} DEFAULT {r.df_def}")
+        parts.append(f"CONSTRAINT {model.quote(r.df_name)} DEFAULT {r.df_def}")
     return " ".join(parts)
 
 
 def _key_list(cols) -> str:
-    return ", ".join(quote(n) + (" DESC" if desc else "") for n, desc in cols)
+    return ", ".join(model.quote(n) + (" DESC" if desc else "") for n, desc in cols)
 
 
 def table_ddl(conn, t: Target) -> str:
@@ -119,11 +120,11 @@ def table_ddl(conn, t: Target) -> str:
         key = _key_list(keys.get(ix.index_id, []))
         if ix.is_primary_key or ix.is_unique_constraint:
             what = "PRIMARY KEY" if ix.is_primary_key else "UNIQUE"
-            body.append(f"    CONSTRAINT {quote(ix.name)} {what} {kind} ({key})")
+            body.append(f"    CONSTRAINT {model.quote(ix.name)} {what} {kind} ({key})")
             continue
-        s = f"CREATE {'UNIQUE ' if ix.is_unique else ''}{kind} INDEX {quote(ix.name)} ON {tbl} ({key})"
+        s = f"CREATE {'UNIQUE ' if ix.is_unique else ''}{kind} INDEX {model.quote(ix.name)} ON {tbl} ({key})"
         if ix.index_id in incl:
-            s += f" INCLUDE ({', '.join(quote(n) for n, _ in incl[ix.index_id])})"
+            s += f" INCLUDE ({', '.join(model.quote(n) for n, _ in incl[ix.index_id])})"
         if ix.filter_definition:
             s += f" WHERE {ix.filter_definition}"
         after.append(s + ";")
@@ -150,9 +151,9 @@ def permissions(conn, t: Target) -> list[Permission]:
 
 def grant_sql(p: Permission, obj_two_part: str) -> str:
     verb = "DENY" if p.state == "DENY" else "GRANT"
-    cols = f" ({', '.join(quote(c) for c in p.columns)})" if p.columns else ""
+    cols = f" ({', '.join(model.quote(c) for c in p.columns)})" if p.columns else ""
     tail = " WITH GRANT OPTION" if p.state == "GRANT_WITH_GRANT_OPTION" else ""
-    return f"{verb} {p.permission} ON {obj_two_part}{cols} TO {quote(p.grantee)}{tail};"
+    return f"{verb} {p.permission} ON {obj_two_part}{cols} TO {model.quote(p.grantee)}{tail};"
 
 
 def definition_script(conn, t: Target) -> str:
@@ -178,7 +179,7 @@ def grants_script(perms: list[Permission], obj_two_part: str) -> str:
 
 
 def script_for(conn, t: Target) -> str:
-    return (f"USE {quote(t.dst.db)};\nGO\n" + definition_script(conn, t)
+    return (f"USE {model.quote(t.dst.db)};\nGO\n" + definition_script(conn, t)
             + grants_script(permissions(conn, t), t.dst.two_part()))
 
 

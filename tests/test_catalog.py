@@ -3,8 +3,7 @@ import pytest
 
 from sqltool import catalog
 from sqltool.catalog import Target
-from sqltool.names import ObjName, parse_name
-from sqltool.rows import TargetRow
+from sqltool.model import ObjName, parse_name, TargetRow
 
 
 def _t(name, kind, oid, db="D"):

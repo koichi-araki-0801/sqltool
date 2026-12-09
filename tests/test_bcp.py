@@ -5,8 +5,7 @@ from pathlib import Path
 import pytest
 
 from sqltool import bcp
-from sqltool.config import Server
-from sqltool.names import ObjName
+from sqltool.model import Server, ObjName
 
 
 def test_out_cmd():

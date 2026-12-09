@@ -1,7 +1,7 @@
 import pytest
 
 from sqltool import db
-from sqltool.config import Server
+from sqltool.model import Server
 
 
 def test_pick_driver_order():

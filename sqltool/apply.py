@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqltool import scripter, sqltext
+from sqltool import model, scripter
 from sqltool.catalog import KINDS, Target
 from sqltool.scripter import Permission, ScriptError
 
@@ -52,7 +52,7 @@ def _write_backup(folder: Path, t: Target, text: str) -> Path:
 
 def _batched(script: str) -> str:
     """バッチの前後の空行の違いを無視して比べるため、バッチに分けて GO でつなぎ直す。"""
-    return "\nGO\n".join(sqltext.split_batches(script))
+    return "\nGO\n".join(model.split_batches(script))
 
 
 def _exec(cur, sql: str) -> None:
@@ -62,7 +62,7 @@ def _exec(cur, sql: str) -> None:
 
 
 def _run_batches(cur, script: str) -> None:
-    for batch in sqltext.split_batches(script):
+    for batch in model.split_batches(script):
         if not _USE_ONLY.match(batch):
             _exec(cur, batch)
 
@@ -86,7 +86,7 @@ class _State:
 
     @property
     def definition_same(self) -> bool:
-        return self.dst_def is not None and sqltext.compare(_batched(self.src_def), _batched(self.dst_def)) == "同じ"
+        return self.dst_def is not None and model.compare_text(_batched(self.src_def), _batched(self.dst_def)) == "同じ"
 
     @property
     def usable(self) -> list[Permission]:

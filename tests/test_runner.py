@@ -3,9 +3,7 @@ import threading
 import pytest
 
 from sqltool import bcp, catalog, runner
-from sqltool.names import ObjName
-from sqltool.rows import TargetRow
-from sqltool.config import Server
+from sqltool.model import ObjName, TargetRow, Server
 from sqltool.runner import Ops, Step
 
 

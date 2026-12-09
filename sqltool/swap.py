@@ -9,11 +9,10 @@ from pathlib import Path
 
 import pyodbc
 
-from sqltool import bcp, db
+from sqltool import bcp, db, model
 from sqltool.apply import Outcome
 from sqltool.catalog import Target
-from sqltool.config import Server
-from sqltool.names import ObjName, quote
+from sqltool.model import ObjName, Server
 
 
 def temp_name(obj: ObjName) -> str:
@@ -164,7 +163,7 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
         before = _count(cur, t.dst.three_part())
         n_src = _count(cur, temp)
         tbl = t.dst.three_part()
-        collist = ", ".join(quote(c) for c in insert_cols)
+        collist = ", ".join(model.quote(c) for c in insert_cols)
         if delete:
             cur.execute(f"DELETE FROM {tbl}")
         _check(cancel)

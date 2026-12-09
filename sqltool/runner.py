@@ -7,7 +7,7 @@ from pathlib import Path
 
 from sqltool import apply, db, scripter, swap
 from sqltool.catalog import Target
-from sqltool.config import Server
+from sqltool.model import Server
 
 
 @dataclass

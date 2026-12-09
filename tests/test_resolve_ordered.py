@@ -4,9 +4,8 @@ from pathlib import Path
 import pyodbc
 
 from sqltool import catalog, jobs, runner
-from sqltool.config import Server
+from sqltool.model import Server, parse_name
 from sqltool.catalog import Target
-from sqltool.names import parse_name
 
 
 def _target(name: str, oid: int) -> Target:

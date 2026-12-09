@@ -3,7 +3,7 @@ import dataclasses
 import pytest
 
 from sqltool import apply, catalog
-from sqltool.rows import TargetRow
+from sqltool.model import TargetRow
 
 pytestmark = pytest.mark.db
 

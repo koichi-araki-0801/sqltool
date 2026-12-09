@@ -4,8 +4,7 @@ import re
 import pytest
 
 from sqltool import catalog, scripter
-from sqltool.names import ObjName
-from sqltool.rows import TargetRow
+from sqltool.model import ObjName, TargetRow
 from sqltool.scripter import Permission
 
 

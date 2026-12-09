@@ -1,7 +1,7 @@
 import pytest
 from openpyxl import Workbook
 
-from sqltool.rows import TargetRow, read_excel, validate, write_excel, write_template
+from sqltool.model import TargetRow, read_excel, validate, write_excel, write_template
 
 
 def test_roundtrip(tmp_path):

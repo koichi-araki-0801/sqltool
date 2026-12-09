@@ -13,7 +13,7 @@ import pyodbc
 import pytest
 
 from sqltool import db
-from sqltool.config import Server
+from sqltool.model import Server
 
 pyodbc.pooling = False  # 再作成前に接続が残らないようにする
 

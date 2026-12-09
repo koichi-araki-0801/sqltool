@@ -4,8 +4,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from sqltool.config import Server
-from sqltool.names import ObjName
+from sqltool.model import ObjName, Server
 
 
 class BcpError(Exception):

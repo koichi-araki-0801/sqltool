@@ -8,10 +8,9 @@ from pathlib import Path
 
 import pyodbc
 
-from sqltool import apply, catalog, runner, scripter, sqltext, swap
+from sqltool import apply, catalog, model, runner, scripter, swap
 from sqltool.catalog import Target
-from sqltool.config import Server
-from sqltool.rows import TargetRow, validate
+from sqltool.model import Server, TargetRow
 
 Log = Callable[[str, str], None]
 CYCLE_WARN = "依存の順番を決められないため、入力の順で流します"
@@ -34,7 +33,7 @@ def parse_rows(raw: list, log: Log) -> tuple[list[TargetRow], int]:
             continue
         filled += 1
         row = TargetRow(src, dst, cells[2] is True)
-        errors = validate([row])
+        errors = model.validate([row])
         if errors:
             for e in errors:
                 log("ERROR", f"{n} 行目" + e.removeprefix("1 行目"))
@@ -107,8 +106,8 @@ def _diff(src_text: str, dst_text: str | None, diff: str) -> list[str]:
     if diff == "同じ":
         return ["  （差分はありません）"]
     if diff == "新規":
-        return ["+ " + line for line in sqltext.normalize(src_text).split("\n")]
-    return sqltext.diff_lines(dst_text or "", src_text)
+        return ["+ " + line for line in model.normalize(src_text).split("\n")]
+    return model.diff_lines(dst_text or "", src_text)
 
 
 @dataclass
