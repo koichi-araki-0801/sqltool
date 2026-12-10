@@ -330,3 +330,84 @@ def test_template_button_uses_save_template(qtbot, qtlog):
     assert ("saveTemplate",) in backend.calls
     assert not any(c[0] == "saveExcel" for c in backend.calls)
     assert [r.message for r in qtlog.records if r.type in BAD] == []
+
+
+# ---- 統合先のアプリを模す：窓の中の TabBar と StackLayout に、1 枚として SqlToolPage を置く ----
+_HOST = b"""
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import SqlTool
+
+ApplicationWindow {
+    id: host
+    width: 1200; height: 900
+    visible: true
+    property int closeAllowedCount: 0
+    header: TabBar {
+        id: bar
+        currentIndex: 1
+        TabButton { text: "Host" }
+        TabButton { text: "SQL" }
+    }
+    StackLayout {
+        anchors.fill: parent
+        currentIndex: bar.currentIndex
+        Item {}
+        SqlToolPage {
+            objectName: "sqlToolPage"
+            backend: hostBackend
+            showHeader: false
+            onCloseAllowed: host.closeAllowedCount++
+        }
+    }
+}
+"""
+
+
+def _load_in_host(qtbot, backend):
+    from PySide6.QtQml import QQmlApplicationEngine
+
+    from sqltool import ui
+
+    engine = QQmlApplicationEngine()
+    ui.install(engine, resource_dir())
+    engine.rootContext().setContextProperty("hostBackend", backend)
+    engine.loadData(_HOST, QUrl("host.qml"))
+    window = engine.rootObjects()[0] if engine.rootObjects() else None
+    page = window.findChild(QObject, "sqlToolPage") if window else None
+    _ALIVE.append((engine, backend, window, page))
+    assert page is not None
+    qtbot.wait(100)
+    return engine, window, page
+
+
+def test_page_in_a_host_tab_opens_dialogs_and_asks_before_closing(qtbot, qtlog):
+    backend = FakeBackend()
+    _, window, page = _load_in_host(qtbot, backend)
+    assert ("INFO", "起動しました") in _logged(backend)
+
+    # 窓が無いと Popup は黙って開かない。統合先の窓の中では開くこと
+    backend.needsLargeConfirm.emit(2, 1000000)
+    large = _find(page, "largeConfirm")
+    qtbot.waitUntil(lambda: large.property("opened") is True, timeout=2000)
+    _call(large, "decide", False)
+    item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
+            "columnsDiffer": False, "large": False, "missingPrincipals": [], "error": ""}
+    backend.previewReady.emit({"ok": True, "error": "", "items": [item]})
+    preview = _find(page, "previewDialog")
+    qtbot.waitUntil(lambda: preview.property("opened") is True, timeout=2000)
+    _call(preview, "select", 0)
+    qtbot.wait(50)
+    assert ("diffLines", 0) in backend.calls  # backend は id 付きで渡り、null になっていない
+
+    # 閉じる前の問い合わせ：止まっていれば true。処理中なら中止を出して false、止まったら closeAllowed
+    assert _call(page, "requestClose") is True
+    _call(page, "runSelected", False)
+    backend.set_running(True)
+    assert _call(page, "requestClose") is False
+    assert ("cancel",) in backend.calls
+    assert window.property("closeAllowedCount") == 0
+    backend.set_running(False)
+    qtbot.waitUntil(lambda: window.property("closeAllowedCount") == 1, timeout=2000)
+    assert [r.message for r in qtlog.records if r.type in BAD] == []
