@@ -30,7 +30,7 @@ def create_engine(backend, resources: Path) -> QQmlApplicationEngine:
     engine = QQmlApplicationEngine()
     ui.install(engine, resources)
     engine.rootContext().setContextProperty("backend", backend)
-    engine.loadFromModule("SqlTool", "Main")
+    engine.loadFromModule("SqlTool", "SqlToolWindow")
     return engine
 
 

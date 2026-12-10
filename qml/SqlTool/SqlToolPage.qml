@@ -1,20 +1,21 @@
-// 画面。DB の処理は backend（sqltool/bridge.py）が別のスレッドで行い、合図でログ・進み具合・結果を返す。
+// 画面の本体（1 画面）。DB の処理は backend（sqltool/ui.py の Bridge）が別のスレッドで行い、合図でログ・
+// 進み具合・結果を返す。単体の exe では SqlToolWindow が包む。統合先のアプリはタブやページとしてこれを置き、
+// 閉じる前に requestClose() を呼ぶ（手順は sqltool/ui.py の install の説明）。
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import SqlTool
 
-ApplicationWindow {
-    id: win
-    width: 1100
-    height: 880
-    minimumWidth: 900
-    minimumHeight: 600
-    visible: true
-    title: "SQL 移行ツール"
+Page {
+    id: page
+    implicitWidth: 1100
+    implicitHeight: 880
     // 自前ポータルと同じ窓の地（background に muted の 40% を重ねた色）
-    color: Qt.tint(Theme.background, Qt.alpha(Theme.muted, 0.4))
+    background: Rectangle { color: Qt.tint(Theme.background, Qt.alpha(Theme.muted, 0.4)) }
+
+    // 見出しの帯（題名とライト・ダークの切替）。統合先が自分の見出しを持つなら false にする
+    property bool showHeader: true
 
     readonly property bool excelMode: inputMode.currentIndex === 0
     readonly property bool dstProd: dstPicker.production
@@ -103,21 +104,25 @@ ApplicationWindow {
     property string current: ""
     property var lastRun: null
     property bool runActive: false     // 実行（start）が走っている。対象の確認の間は偽（中止も進み具合も出さない）
-    property bool closeWhenIdle: false // 処理中に閉じるを押された。止まったら閉じる
+    property bool closeWhenIdle: false // 処理中に閉じるを求められた。止まったら closeAllowed を出す
 
-    onClosing: (close) => {
-        if (!backend.running) return
-        close.accepted = false
-        if (closeWhenIdle) return
+    // 閉じてよいときに出す（requestClose が false を返したあと、処理が止まったとき）
+    signal closeAllowed()
+
+    // 画面を閉じる前に呼ぶ。閉じてよければ true。処理中なら中止を出して false を返し、止まったら closeAllowed を出す
+    function requestClose() {
+        if (!backend.running) return true
+        if (closeWhenIdle) return false
         closeWhenIdle = true
         cancelRequested = true
         log("WARN", "処理中のため、止めてから閉じます")
         backend.cancel()
+        return false
     }
     onRunningChanged: {
         if (running) return
         runActive = false
-        if (closeWhenIdle) Qt.callLater(win.close)
+        if (closeWhenIdle) { closeWhenIdle = false; Qt.callLater(page.closeAllowed) }
     }
 
     function runSelected(confirmLarge) {
@@ -140,11 +145,11 @@ ApplicationWindow {
     Connections {
         target: backend
         function onLog(kind, msg) {
-            win.appendLog(kind, msg)
-            if (win.running && kind === "ERROR") win.ngCount++
+            page.appendLog(kind, msg)
+            if (page.running && kind === "ERROR") page.ngCount++
         }
-        function onProgress(d, t, c) { win.done = d; win.total = t; win.current = c }
-        function onFinished(ok, error, skip, total, cancelled) { win.cancelRequested = false; win.current = "" }
+        function onProgress(d, t, c) { page.done = d; page.total = t; page.current = c }
+        function onFinished(ok, error, skip, total, cancelled) { page.cancelRequested = false; page.current = "" }
         function onPreviewReady(result) {
             if (!result.ok) return
             previewDialog.items = result.items
@@ -164,6 +169,7 @@ ApplicationWindow {
     }
 
     header: Rectangle {
+        visible: page.showHeader
         height: 56
         color: Theme.card
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
@@ -196,16 +202,16 @@ ApplicationWindow {
             anchors.leftMargin: 20; anchors.rightMargin: 20
             anchors.topMargin: 10; anchors.bottomMargin: 10
             spacing: 12
-            SqlControls.UiCheckBox { id: dryRun; text: "dry-run（流して ROLLBACK）"; checked: true; enabled: !win.running }
+            SqlControls.UiCheckBox { id: dryRun; text: "dry-run（流して ROLLBACK）"; checked: true; enabled: !page.running }
             Item { Layout.fillWidth: true }
             // 実行中：進み具合
             ColumnLayout {
-                visible: win.running && win.runActive
+                visible: page.running && page.runActive
                 spacing: 4
                 Layout.preferredWidth: 360
                 Text {
                     Layout.fillWidth: true
-                    text: Math.min(win.done + 1, win.total) + " / " + win.total + "　" + win.current
+                    text: Math.min(page.done + 1, page.total) + " / " + page.total + "　" + page.current
                     color: Theme.foreground
                     font.pixelSize: Theme.font12
                     elide: Text.ElideMiddle
@@ -216,54 +222,54 @@ ApplicationWindow {
                     radius: 3
                     color: Theme.muted
                     Rectangle {
-                        width: parent.width * (win.total ? win.done / win.total : 0)
+                        width: parent.width * (page.total ? page.done / page.total : 0)
                         height: parent.height
                         radius: 3
-                        color: win.ngCount > 0 ? Theme.warning : Theme.primary
+                        color: page.ngCount > 0 ? Theme.warning : Theme.primary
                         Behavior on width { NumberAnimation { duration: 100 } }
                     }
                 }
             }
             Text {
-                visible: !win.runActive
-                text: win.running ? "対象を確かめています…"
-                                  : (!win.anyOp ? "操作を選んでください" : (win.danger ? "本番が変わります" : ""))
-                readonly property bool alert: win.danger && !win.running
+                visible: !page.runActive
+                text: page.running ? "対象を確かめています…"
+                                  : (!page.anyOp ? "操作を選んでください" : (page.danger ? "本番が変わります" : ""))
+                readonly property bool alert: page.danger && !page.running
                 color: alert ? Theme.destructive : Theme.mutedForeground
                 font.pixelSize: Theme.font13
                 font.weight: alert ? Font.DemiBold : Font.Normal
             }
             SqlControls.UiButton {
                 objectName: "previewButton"
-                visible: !win.running
+                visible: !page.running
                 size: "lg"
                 variant: "outline"
                 iconName: "square-check"
                 text: "対象の確認"
-                enabled: targets.count > 0 && win.configOk
-                onClicked: win.openPreview()
+                enabled: targets.count > 0 && page.configOk
+                onClicked: page.openPreview()
             }
             SqlControls.UiButton {
                 objectName: "runButton"
-                visible: !win.running
+                visible: !page.running
                 size: "lg"
-                variant: win.danger ? "destructive" : "default"
+                variant: page.danger ? "destructive" : "default"
                 iconName: "send"
                 text: dryRun.checked ? "dry-run で実行" : "実行"
-                enabled: win.anyOp && targets.count > 0 && win.configOk
-                onClicked: win.guarded("選んだ操作", function () { win.runSelected(false) })
+                enabled: page.anyOp && targets.count > 0 && page.configOk
+                onClicked: page.guarded("選んだ操作", function () { page.runSelected(false) })
             }
             SqlControls.UiButton {
                 objectName: "stopButton"
-                visible: win.running && win.runActive
+                visible: page.running && page.runActive
                 size: "lg"
                 variant: "outline"
                 iconName: "x"
-                text: win.cancelRequested ? "中止しています…" : "中止"
-                enabled: !win.cancelRequested
+                text: page.cancelRequested ? "中止しています…" : "中止"
+                enabled: !page.cancelRequested
                 onClicked: {
-                    win.cancelRequested = true
-                    win.log("WARN", "中止を受け付けました。処理中のオブジェクトを ROLLBACK して止めます")
+                    page.cancelRequested = true
+                    page.log("WARN", "中止を受け付けました。処理中のオブジェクトを ROLLBACK して止めます")
                     backend.cancel()
                 }
             }
@@ -277,9 +283,9 @@ ApplicationWindow {
         // 移行先が本番のときの帯
         Rectangle {
             Layout.fillWidth: true
-            visible: win.dstProd
+            visible: page.dstProd
             implicitHeight: 36
-            color: win.danger ? Theme.destructive : Qt.alpha(Theme.destructive, 0.12)
+            color: page.danger ? Theme.destructive : Qt.alpha(Theme.destructive, 0.12)
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Qt.alpha(Theme.destructive, 0.4) }
             Row {
                 x: 20
@@ -287,13 +293,13 @@ ApplicationWindow {
                 spacing: 8
                 SqlControls.Icon {
                     name: "circle-alert"; size: 16
-                    color: win.danger ? Theme.destructiveForeground : Theme.destructive
+                    color: page.danger ? Theme.destructiveForeground : Theme.destructive
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
-                    text: (win.danger ? "移行先は本番のサーバー（" + win.prodServerName() + "）です。dry-run が外れています（実行すると本番が変わります）"
-                                      : "移行先は本番のサーバー（" + win.prodServerName() + "）です（dry-run 中）")
-                    color: win.danger ? Theme.destructiveForeground : Theme.destructive
+                    text: (page.danger ? "移行先は本番のサーバー（" + page.prodServerName() + "）です。dry-run が外れています（実行すると本番が変わります）"
+                                      : "移行先は本番のサーバー（" + page.prodServerName() + "）です（dry-run 中）")
+                    color: page.danger ? Theme.destructiveForeground : Theme.destructive
                     font.pixelSize: Theme.font13
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
@@ -358,13 +364,13 @@ ApplicationWindow {
 
                         // Excel 読込のときだけ：ファイルの選択
                         RowLayout {
-                            visible: win.excelMode
+                            visible: page.excelMode
                             Layout.fillWidth: true
                             spacing: 8
                             SqlControls.UiTextField {
                                 Layout.fillWidth: true
                                 readOnly: true
-                                text: win.excelName
+                                text: page.excelName
                                 placeholderText: "Excel（.xlsx）を選んでください。列：A 移行元の名前、B 移行先の名前（省略可）、C 前方一致"
                                 font.pixelSize: Theme.font13
                             }
@@ -386,7 +392,7 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 anchors.margins: 1
                                 spacing: 0
-                                // 見出し（2 段）。下の段は行と同じ幅の決め方（win.cols の w）で並べ、列とそろえる。
+                                // 見出し（2 段）。下の段は行と同じ幅の決め方（page.cols の w）で並べ、列とそろえる。
                                 Rectangle {
                                     Layout.fillWidth: true
                                     implicitHeight: 34
@@ -404,7 +410,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             Layout.preferredHeight: 26
                                             Repeater {
-                                                model: win.cols
+                                                model: page.cols
                                                 Text {
                                                     required property var modelData
                                                     text: modelData.label
@@ -426,7 +432,7 @@ ApplicationWindow {
                                                 Layout.fillHeight: true
                                                 Layout.preferredWidth: 64
                                             }
-                                            Item { implicitWidth: 28; visible: !win.excelMode }
+                                            Item { implicitWidth: 28; visible: !page.excelMode }
                                         }
                                     }
                                 }
@@ -453,16 +459,16 @@ ApplicationWindow {
                                             anchors.rightMargin: 10
                                             spacing: 2
                                             Repeater {
-                                                model: win.cols
+                                                model: page.cols
                                                 TextField {
                                                     required property var modelData
                                                     required property int index
                                                     text: rowItem.model[modelData.key]
-                                                    readOnly: win.excelMode
+                                                    readOnly: page.excelMode
                                                     onTextEdited: { targets.setProperty(rowItem.index, modelData.key, text); targets.revision++ }
                                                     onEditingFinished: {
-                                                        var v = win.unbracket(text)
-                                                        if (v !== text) { text = v; targets.setProperty(rowItem.index, modelData.key, v); win.log("INFO", "角かっこを外しました：" + v) }
+                                                        var v = page.unbracket(text)
+                                                        if (v !== text) { text = v; targets.setProperty(rowItem.index, modelData.key, v); page.log("INFO", "角かっこを外しました：" + v) }
                                                     }
                                                     placeholderText: modelData.key === "dstName" ? "（移行元と同じ）" : ""
                                                     placeholderTextColor: Theme.mutedForeground
@@ -488,13 +494,13 @@ ApplicationWindow {
                                                 SqlControls.UiCheckBox {
                                                     anchors.centerIn: parent
                                                     checked: rowItem.model.prefix
-                                                    enabled: !win.excelMode
+                                                    enabled: !page.excelMode
                                                     Accessible.name: "前方一致"
                                                     onToggled: targets.setProperty(rowItem.index, "prefix", checked)
                                                 }
                                             }
                                             SqlControls.UiButton {
-                                                visible: !win.excelMode
+                                                visible: !page.excelMode
                                                 variant: "ghost"
                                                 size: "iconSm"
                                                 iconName: "trash-2"
@@ -511,9 +517,9 @@ ApplicationWindow {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
-                            SqlControls.UiButton { visible: !win.excelMode; variant: "outline"; size: "sm"; iconName: "plus"; text: "行追加"; onClicked: win.addBlankRow() }
+                            SqlControls.UiButton { visible: !page.excelMode; variant: "outline"; size: "sm"; iconName: "plus"; text: "行追加"; onClicked: page.addBlankRow() }
                             SqlControls.UiButton {
-                                visible: !win.excelMode
+                                visible: !page.excelMode
                                 variant: "ghost"; size: "sm"; iconName: "trash-2"; text: "すべて削除"
                                 enabled: targets.count > 0
                                 onClicked: { targets.clear(); targets.revision++ }
@@ -525,7 +531,7 @@ ApplicationWindow {
                             }
                             Item { Layout.fillWidth: true; implicitHeight: 32 }
                             Text {
-                                text: targets.count + " 行" + (win.excelMode ? "（Excel から読み込み。直すときは Excel を直して読み直す）" : "")
+                                text: targets.count + " 行" + (page.excelMode ? "（Excel から読み込み。直すときは Excel を直して読み直す）" : "")
                                 color: Theme.mutedForeground
                                 font.pixelSize: Theme.font12
                             }
@@ -547,7 +553,7 @@ ApplicationWindow {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 24
-                            enabled: !win.running
+                            enabled: !page.running
                             SqlControls.UiCheckBox { id: opExtract; objectName: "opExtract"; text: "スクリプト抽出"; checked: true }
                             SqlControls.UiCheckBox { id: opApply; text: "スクリプト反映" }
                             SqlControls.UiCheckBox { id: opSwap; text: "データ入替" }
@@ -576,7 +582,7 @@ ApplicationWindow {
                     padding: 14
                     headerExtra: [
                         SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "folder-open"; text: "ログを開く"; onClicked: backend.openLogFolder() },
-                        SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "copy"; text: "コピー"; onClicked: { backend.copyText(win.logText()); win.log("INFO", "ログをクリップボードに写しました") } },
+                        SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "copy"; text: "コピー"; onClicked: { backend.copyText(page.logText()); page.log("INFO", "ログをクリップボードに写しました") } },
                         SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "trash-2"; text: "クリア"; onClicked: logs.clear() }
                     ]
                     ListView {
@@ -619,8 +625,8 @@ ApplicationWindow {
 
     SqlDialogs.ProdConfirmDialog {
         id: prodDialog
-        onConfirmed: { var f = win.pending; win.pending = null; if (f) f() }
-        onCancelled: { win.pending = null; win.log("WARN", operation + "を取りやめました") }
+        onConfirmed: { var f = page.pending; page.pending = null; if (f) f() }
+        onCancelled: { page.pending = null; page.log("WARN", operation + "を取りやめました") }
     }
     FileDialog {
         id: excelDialog
@@ -628,19 +634,19 @@ ApplicationWindow {
         nameFilters: ["Excel (*.xlsx)"]
         onAccepted: {
             var r = backend.loadExcel(selectedFile)
-            if (!r.ok) { win.log("ERROR", "Excel を読めませんでした：" + r.error); return }
+            if (!r.ok) { page.log("ERROR", "Excel を読めませんでした：" + r.error); return }
             targets.clear()
-            for (var i = 0; i < r.rows.length; i++) win.addRow(r.rows[i])
-            win.excelName = backend.toLocalPath(selectedFile)
-            win.log("INFO", "Excel を読みました：" + r.name + "（" + targets.count + " 行）")
+            for (var i = 0; i < r.rows.length; i++) page.addRow(r.rows[i])
+            page.excelName = backend.toLocalPath(selectedFile)
+            page.log("INFO", "Excel を読みました：" + r.name + "（" + targets.count + " 行）")
         }
     }
     SqlDialogs.PreviewDialog { id: previewDialog; objectName: "previewDialog" }
     SqlDialogs.ConfirmDialog {
         id: largeDialog
         objectName: "largeConfirm"
-        onConfirmed: win.startRun(true)
-        onCancelled: win.log("WARN", "選んだ操作を取りやめました")
+        onConfirmed: page.startRun(true)
+        onCancelled: page.log("WARN", "選んだ操作を取りやめました")
     }
     FileDialog {
         id: exportDialog
@@ -652,7 +658,7 @@ ApplicationWindow {
             var rows = []
             for (var i = 0; i < targets.count; i++) { var r = targets.get(i); rows.push([r.srcName, r.dstName, r.prefix]) }
             var res = backend.saveExcel(selectedFile, rows)
-            win.log(res.ok ? "INFO" : "ERROR", res.ok ? "Excel に書き出しました：" + res.name : "書き出せませんでした：" + res.error)
+            page.log(res.ok ? "INFO" : "ERROR", res.ok ? "Excel に書き出しました：" + res.name : "書き出せませんでした：" + res.error)
         }
     }
     FileDialog {
@@ -664,7 +670,7 @@ ApplicationWindow {
         nameFilters: ["Excel (*.xlsx)"]
         onAccepted: {
             var res = backend.saveTemplate(selectedFile)
-            win.log(res.ok ? "INFO" : "ERROR", res.ok ? "ひな形を作りました：" + res.name : "作れませんでした：" + res.error)
+            page.log(res.ok ? "INFO" : "ERROR", res.ok ? "ひな形を作りました：" + res.name : "作れませんでした：" + res.error)
         }
     }
     FolderDialog {

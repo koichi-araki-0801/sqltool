@@ -1,4 +1,4 @@
-"""Main.qml を偽の backend で読み、警告が無いことと、合図のつなぎを確かめる。"""
+"""SqlToolWindow（中に SqlToolPage）を偽の backend で読み、警告が無いことと、合図のつなぎを確かめる。"""
 from PySide6.QtCore import Property, QMetaObject, QObject, Q_ARG, Q_RETURN_ARG, QtMsgType, QUrl, Signal, Slot
 import pytest
 
@@ -107,20 +107,25 @@ def _drop_engines(qtbot):
     """エンジンを backend より先に消す（逆だと、残ったエンジンが null の backend を読んで警告を出す）。"""
     yield
     while _ALIVE:
-        engine, backend = _ALIVE.pop()
+        engine, backend, window, page = _ALIVE.pop()
         for root in engine.rootObjects():
             root.close()
         engine.deleteLater()
         qtbot.wait(20)
-        del engine, backend
+        del engine, backend, window, page
 
 
 def _load(qtbot, backend):
+    """(engine, 窓, 画面の本体) を返す。関数とプロパティは本体で、close と visible は窓で確かめる。"""
     engine = create_engine(backend, resource_dir())
-    _ALIVE.append((engine, backend))
-    assert engine.rootObjects()
+    window = engine.rootObjects()[0] if engine.rootObjects() else None
+    page = window.findChild(QObject, "sqlToolPage") if window else None
+    # 窓の Python の包みも試験の終わりまで残す。窓の包みが先に消えると、本体の包みが
+    # 「already deleted」になって読めなくなった（PySide の包みの扱い。窓そのものは残っている）
+    _ALIVE.append((engine, backend, window, page))
+    assert page is not None
     qtbot.wait(100)
-    return engine, engine.rootObjects()[0]
+    return engine, window, page
 
 
 def _call(obj, method, *args):
@@ -136,7 +141,7 @@ def _find(root, name):
     return root.findChild(QObject, name)
 
 
-def test_main_qml_loads_without_warnings(qtbot, qtlog):
+def test_window_loads_without_warnings(qtbot, qtlog):
     backend = FakeBackend()
     _load(qtbot, backend)
     qtbot.wait(200)  # 遅れて出る束縛のエラーも拾う
@@ -147,7 +152,7 @@ def test_main_qml_loads_without_warnings(qtbot, qtlog):
 
 def test_config_error_disables_run_and_logs(qtbot, qtlog):
     backend = FakeBackend(config_error="appconfig.json の JSON が正しくありません")
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["D.dbo.T", "", False])
     assert _find(root, "runButton").property("enabled") is False
     assert _find(root, "previewButton").property("enabled") is False
@@ -157,7 +162,7 @@ def test_config_error_disables_run_and_logs(qtbot, qtlog):
 
 def test_run_starts_backend_and_large_confirm_restarts(qtbot):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["[D].[dbo].[T]", "", True])
     _find(root, "runButton").clicked.emit()
     starts = [c for c in backend.calls if c[0] == "start"]
@@ -178,7 +183,7 @@ def test_run_starts_backend_and_large_confirm_restarts(qtbot):
 
 def test_run_without_ops_warns(qtbot):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["D.dbo.T", "", False])
     _find(root, "opExtract").setProperty("checked", False)
     _call(root, "runSelected", False)
@@ -188,7 +193,7 @@ def test_run_without_ops_warns(qtbot):
 
 def test_progress_finished_and_cancel(qtbot):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "runSelected", False)  # start が True を返したので実行中（runActive）
     backend.set_running(True)
     assert _find(root, "stopButton").property("visible") is True
@@ -210,7 +215,7 @@ def test_progress_finished_and_cancel(qtbot):
 def test_preview_hides_stop_and_progress(qtbot):
     # 対象の確認は止められないので、中止のボタンも進み具合も出さない
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _find(root, "previewButton").clicked.emit()
     backend.set_running(True)
     assert _find(root, "stopButton").property("visible") is False
@@ -229,7 +234,7 @@ def _items_under(item):
 
 def test_preview_rows_show_warning_badges(qtbot, qtlog):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
             "columnsDiffer": True, "tableDiffers": True, "identity": True, "large": True,
             "missingPrincipals": ["role_read", "u1"], "error": ""}
@@ -253,21 +258,21 @@ def test_preview_rows_show_warning_badges(qtbot, qtlog):
 
 def test_close_while_running_cancels_then_closes(qtbot):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, window, root = _load(qtbot, backend)
     _call(root, "runSelected", False)
     backend.set_running(True)
-    root.close()
-    assert root.property("visible") is True
+    window.close()
+    assert window.property("visible") is True
     assert ("cancel",) in backend.calls
     assert ("WARN", "処理中のため、止めてから閉じます") in _logged(backend)
-    root.close()  # もう一度押しても、ログも中止も重ねない
+    window.close()  # もう一度押しても、ログも中止も重ねない
     assert _logged(backend).count(("WARN", "処理中のため、止めてから閉じます")) == 1
     backend.set_running(False)
-    qtbot.waitUntil(lambda: root.property("visible") is False, timeout=2000)
+    qtbot.waitUntil(lambda: window.property("visible") is False, timeout=2000)
 
 
 def test_blank_row_prefills_db_with_brackets(qtbot):
-    _, root = _load(qtbot, FakeBackend())
+    _, _, root = _load(qtbot, FakeBackend())
     _call(root, "addRow", ["[My.DB].[dbo].[t]", "", False])
     _call(root, "addBlankRow")
     rows = _call(root, "rowList")
@@ -279,7 +284,7 @@ def test_blank_row_prefills_db_with_brackets(qtbot):
 
 def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["D.dbo.T", "", False])
     _find(root, "previewButton").clicked.emit()
     assert [c[0] for c in backend.calls].count("preview") == 1
@@ -302,13 +307,13 @@ def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):
     ("[My.DB].[dbo].[t]", "[My.DB].dbo.t"),  # 点を含む部分は角かっこを残す（外すと分け方が変わる）
 ])
 def test_unbracket_keeps_parts_with_dots(qtbot, given, want):
-    _, root = _load(qtbot, FakeBackend())
+    _, _, root = _load(qtbot, FakeBackend())
     assert _call(root, "unbracket", given) == want
 
 
 def test_template_button_uses_save_template(qtbot, qtlog):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     dialog = _find(root, "templateDialog")
     assert dialog is not None
     dialog.accepted.emit()

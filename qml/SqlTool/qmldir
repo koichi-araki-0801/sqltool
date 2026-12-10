@@ -1,5 +1,6 @@
 module SqlTool
 singleton Theme 1.0 Theme.qml
-Main 1.0 Main.qml
+SqlToolPage 1.0 SqlToolPage.qml
+SqlToolWindow 1.0 SqlToolWindow.qml
 SqlControls 1.0 SqlControls.qml
 SqlDialogs 1.0 SqlDialogs.qml
