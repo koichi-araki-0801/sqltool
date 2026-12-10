@@ -172,7 +172,7 @@ ApplicationWindow {
             anchors.leftMargin: 20
             anchors.rightMargin: 20
             spacing: 8
-            Icon { name: "database"; size: 20; color: Theme.primary }
+            SqlControls.Icon { name: "database"; size: 20; color: Theme.primary }
             Text {
                 text: "SQL 移行ツール"
                 color: Theme.primary
@@ -181,7 +181,7 @@ ApplicationWindow {
                 font.letterSpacing: 1.6
             }
             Item { Layout.fillWidth: true }
-            ThemeToggle { dark: Theme.dark; onToggleRequested: Theme.dark = !Theme.dark }
+            SqlControls.ThemeToggle { dark: Theme.dark; onToggleRequested: Theme.dark = !Theme.dark }
         }
     }
 
@@ -196,7 +196,7 @@ ApplicationWindow {
             anchors.leftMargin: 20; anchors.rightMargin: 20
             anchors.topMargin: 10; anchors.bottomMargin: 10
             spacing: 12
-            UiCheckBox { id: dryRun; text: "dry-run（流して ROLLBACK）"; checked: true; enabled: !win.running }
+            SqlControls.UiCheckBox { id: dryRun; text: "dry-run（流して ROLLBACK）"; checked: true; enabled: !win.running }
             Item { Layout.fillWidth: true }
             // 実行中：進み具合
             ColumnLayout {
@@ -233,7 +233,7 @@ ApplicationWindow {
                 font.pixelSize: Theme.font13
                 font.weight: alert ? Font.DemiBold : Font.Normal
             }
-            UiButton {
+            SqlControls.UiButton {
                 objectName: "previewButton"
                 visible: !win.running
                 size: "lg"
@@ -243,7 +243,7 @@ ApplicationWindow {
                 enabled: targets.count > 0 && win.configOk
                 onClicked: win.openPreview()
             }
-            UiButton {
+            SqlControls.UiButton {
                 objectName: "runButton"
                 visible: !win.running
                 size: "lg"
@@ -253,7 +253,7 @@ ApplicationWindow {
                 enabled: win.anyOp && targets.count > 0 && win.configOk
                 onClicked: win.guarded("選んだ操作", function () { win.runSelected(false) })
             }
-            UiButton {
+            SqlControls.UiButton {
                 objectName: "stopButton"
                 visible: win.running && win.runActive
                 size: "lg"
@@ -285,7 +285,7 @@ ApplicationWindow {
                 x: 20
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 8
-                Icon {
+                SqlControls.Icon {
                     name: "circle-alert"; size: 16
                     color: win.danger ? Theme.destructiveForeground : Theme.destructive
                     anchors.verticalCenter: parent.verticalCenter
@@ -330,26 +330,26 @@ ApplicationWindow {
                     height: Math.max(implicitHeight, topScroll.availableHeight - 28)
                     spacing: 16
 
-                    Section {
+                    SqlControls.Section {
                         title: "サーバー"
                         iconName: "database"
                         Layout.fillWidth: true
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 12
-                            EnvPicker { id: srcPicker; label: "移行元"; servers: backend.sources; Layout.fillWidth: true }
-                            Icon { name: "arrow-right"; size: 20; color: Theme.mutedForeground }
-                            EnvPicker { id: dstPicker; label: "移行先"; servers: backend.targets; Layout.fillWidth: true }
+                            SqlControls.EnvPicker { id: srcPicker; label: "移行元"; servers: backend.sources; Layout.fillWidth: true }
+                            SqlControls.Icon { name: "arrow-right"; size: 20; color: Theme.mutedForeground }
+                            SqlControls.EnvPicker { id: dstPicker; label: "移行先"; servers: backend.targets; Layout.fillWidth: true }
                         }
                     }
 
-                    Section {
+                    SqlControls.Section {
                         title: "対象"
                         iconName: "file-text"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.minimumHeight: implicitHeight
-                        headerExtra: SegmentedToggle {
+                        headerExtra: SqlControls.SegmentedToggle {
                             id: inputMode
                             options: ["Excel 読込", "表入力"]
                             currentIndex: 1
@@ -361,15 +361,15 @@ ApplicationWindow {
                             visible: win.excelMode
                             Layout.fillWidth: true
                             spacing: 8
-                            UiTextField {
+                            SqlControls.UiTextField {
                                 Layout.fillWidth: true
                                 readOnly: true
                                 text: win.excelName
                                 placeholderText: "Excel（.xlsx）を選んでください。列：A 移行元の名前、B 移行先の名前（省略可）、C 前方一致"
                                 font.pixelSize: Theme.font13
                             }
-                            UiButton { variant: "outline"; iconName: "file-spreadsheet"; text: "Excel を選ぶ"; onClicked: excelDialog.open() }
-                            UiButton { variant: "ghost"; iconName: "download"; text: "ひな形"; onClicked: templateDialog.open() }
+                            SqlControls.UiButton { variant: "outline"; iconName: "file-spreadsheet"; text: "Excel を選ぶ"; onClicked: excelDialog.open() }
+                            SqlControls.UiButton { variant: "ghost"; iconName: "download"; text: "ひな形"; onClicked: templateDialog.open() }
                         }
 
                         // 表
@@ -485,7 +485,7 @@ ApplicationWindow {
                                             Item {
                                                 Layout.preferredWidth: 64
                                                 Layout.fillHeight: true
-                                                UiCheckBox {
+                                                SqlControls.UiCheckBox {
                                                     anchors.centerIn: parent
                                                     checked: rowItem.model.prefix
                                                     enabled: !win.excelMode
@@ -493,7 +493,7 @@ ApplicationWindow {
                                                     onToggled: targets.setProperty(rowItem.index, "prefix", checked)
                                                 }
                                             }
-                                            UiButton {
+                                            SqlControls.UiButton {
                                                 visible: !win.excelMode
                                                 variant: "ghost"
                                                 size: "iconSm"
@@ -511,14 +511,14 @@ ApplicationWindow {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
-                            UiButton { visible: !win.excelMode; variant: "outline"; size: "sm"; iconName: "plus"; text: "行追加"; onClicked: win.addBlankRow() }
-                            UiButton {
+                            SqlControls.UiButton { visible: !win.excelMode; variant: "outline"; size: "sm"; iconName: "plus"; text: "行追加"; onClicked: win.addBlankRow() }
+                            SqlControls.UiButton {
                                 visible: !win.excelMode
                                 variant: "ghost"; size: "sm"; iconName: "trash-2"; text: "すべて削除"
                                 enabled: targets.count > 0
                                 onClicked: { targets.clear(); targets.revision++ }
                             }
-                            UiButton {
+                            SqlControls.UiButton {
                                 variant: "ghost"; size: "sm"; iconName: "download"; text: "Excel に書き出し"
                                 enabled: targets.count > 0
                                 onClicked: exportDialog.open()
@@ -532,7 +532,7 @@ ApplicationWindow {
                         }
                     }
 
-                    Section {
+                    SqlControls.Section {
                         title: "操作"
                         iconName: "send"
                         Layout.fillWidth: true
@@ -540,18 +540,18 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             spacing: 8
                             Text { text: "出力先"; color: Theme.mutedForeground; font.pixelSize: Theme.font13 }
-                            UiTextField { id: outDir; text: backend.defaultOut; Layout.fillWidth: true; font.family: "Consolas"; font.pixelSize: Theme.font13 }
-                            UiButton { variant: "outline"; iconName: "folder-open"; text: "参照"; onClicked: folderDialog.open() }
+                            SqlControls.UiTextField { id: outDir; text: backend.defaultOut; Layout.fillWidth: true; font.family: "Consolas"; font.pixelSize: Theme.font13 }
+                            SqlControls.UiButton { variant: "outline"; iconName: "folder-open"; text: "参照"; onClicked: folderDialog.open() }
                         }
                         // 行う操作（複数を選ぶと 抽出 → 反映 → 入替 の順に続けて行う）
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 24
                             enabled: !win.running
-                            UiCheckBox { id: opExtract; objectName: "opExtract"; text: "スクリプト抽出"; checked: true }
-                            UiCheckBox { id: opApply; text: "スクリプト反映" }
-                            UiCheckBox { id: opSwap; text: "データ入替" }
-                            UiCheckBox {
+                            SqlControls.UiCheckBox { id: opExtract; objectName: "opExtract"; text: "スクリプト抽出"; checked: true }
+                            SqlControls.UiCheckBox { id: opApply; text: "スクリプト反映" }
+                            SqlControls.UiCheckBox { id: opSwap; text: "データ入替" }
+                            SqlControls.UiCheckBox {
                                 id: deleteData
                                 text: "データ削除（入替の前に移行先の表を DELETE）"
                                 enabled: opSwap.checked
@@ -567,7 +567,7 @@ ApplicationWindow {
             Item {
                 SplitView.preferredHeight: 160
                 SplitView.minimumHeight: 110
-                Section {
+                SqlControls.Section {
                     anchors.fill: parent
                     anchors.margins: 20
                     anchors.topMargin: 8
@@ -575,9 +575,9 @@ ApplicationWindow {
                     iconName: "file-text"
                     padding: 14
                     headerExtra: [
-                        UiButton { variant: "ghost"; size: "sm"; iconName: "folder-open"; text: "ログを開く"; onClicked: backend.openLogFolder() },
-                        UiButton { variant: "ghost"; size: "sm"; iconName: "copy"; text: "コピー"; onClicked: { backend.copyText(win.logText()); win.log("INFO", "ログをクリップボードに写しました") } },
-                        UiButton { variant: "ghost"; size: "sm"; iconName: "trash-2"; text: "クリア"; onClicked: logs.clear() }
+                        SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "folder-open"; text: "ログを開く"; onClicked: backend.openLogFolder() },
+                        SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "copy"; text: "コピー"; onClicked: { backend.copyText(win.logText()); win.log("INFO", "ログをクリップボードに写しました") } },
+                        SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "trash-2"; text: "クリア"; onClicked: logs.clear() }
                     ]
                     ListView {
                         id: logView
@@ -617,7 +617,7 @@ ApplicationWindow {
         }
     }
 
-    ProdConfirmDialog {
+    SqlDialogs.ProdConfirmDialog {
         id: prodDialog
         onConfirmed: { var f = win.pending; win.pending = null; if (f) f() }
         onCancelled: { win.pending = null; win.log("WARN", operation + "を取りやめました") }
@@ -635,8 +635,8 @@ ApplicationWindow {
             win.log("INFO", "Excel を読みました：" + r.name + "（" + targets.count + " 行）")
         }
     }
-    PreviewDialog { id: previewDialog; objectName: "previewDialog" }
-    ConfirmDialog {
+    SqlDialogs.PreviewDialog { id: previewDialog; objectName: "previewDialog" }
+    SqlDialogs.ConfirmDialog {
         id: largeDialog
         objectName: "largeConfirm"
         onConfirmed: win.startRun(true)
