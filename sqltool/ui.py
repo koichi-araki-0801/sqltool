@@ -1,20 +1,25 @@
-"""QML から見える backend。設定・Excel・ログ・クリップボードと、仕事（jobs）の起動を受け持つ。
+"""画面とのつなぎ（Qt）：QML から見える backend（Bridge）、アイコンの画像プロバイダ、エンジンへの登録（install）。
 
-仕事は別のスレッドで流し、画面のスレッドを止めない。合図（log・progress・finished・previewReady・
-needsLargeConfirm）は、いったん内側の合図で画面のスレッドに送ってから出す（queued）。
-"""
+統合先のアプリ（PySide6）が sqltool の画面を 1 画面として組み込むときの入口は install と Bridge。手順は install の説明を参照。"""
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtCore import Property, QByteArray, QObject, QSize, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QPainter
+from PySide6.QtQml import QQmlEngine
+from PySide6.QtQuick import QQuickImageProvider
+from PySide6.QtSvg import QSvgRenderer
 
 from sqltool import catalog, jobs, model
-from sqltool.model import AppConfig, ConfigError, LogFile
 from sqltool.jobs import Ops
+from sqltool.model import AppConfig, ConfigError, LogFile
+
+
+# ---- bridge ----------------------------------------------------------------
 
 BUSY = "処理中です"
 
@@ -231,3 +236,57 @@ class Bridge(QObject):
             elif result.summary:
                 s = result.summary
                 self.finished.emit(s.ok, s.error, s.skip, s.total, s.cancelled)
+
+
+# ---- icons -----------------------------------------------------------------
+
+PROVIDER_ID = "icon"
+_COLOR_RE = re.compile(r"^[0-9a-fA-F]{6}$")
+
+
+class IconProvider(QQuickImageProvider):
+    def __init__(self, icon_dir: Path):
+        super().__init__(QQuickImageProvider.ImageType.Image)
+        self._dir = Path(icon_dir)
+        self._cache: dict[str, bytes] = {}
+
+    def requestImage(self, id: str, size: QSize, requested: QSize) -> QImage:  # noqa: A002
+        name, _, color = id.partition("/")
+        want = requested if requested.isValid() and not requested.isEmpty() else QSize(24, 24)
+        img = QImage(want, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        path = self._dir / f"{name}.svg"
+        if not _COLOR_RE.match(color) or not path.is_file():
+            return img
+        if name not in self._cache:
+            self._cache[name] = path.read_bytes()
+        svg = self._cache[name].replace(b"currentColor", b"#" + color.encode("ascii"))
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        QSvgRenderer(QByteArray(svg)).render(painter)
+        painter.end()
+        if size is not None:
+            size.setWidth(img.width())
+            size.setHeight(img.height())
+        return img
+
+
+# ---- install ---------------------------------------------------------------
+
+def install(engine: QQmlEngine, resources: Path) -> None:
+    """sqltool の画面を engine で読めるようにする（qml の import path と、アイコンの画像プロバイダ）。
+
+    resources は qml フォルダーを持つ場所（単体の exe では main.resource_dir()）。
+
+    統合先のアプリが sqltool を 1 画面として組み込むときの手順:
+      1. install(engine, resources) を呼ぶ。
+      2. Bridge(config_path, log_dir, out_dir) を作り、QML の SqlToolPage の backend に渡す
+         （import SqlTool のあと SqlToolPage { backend: <その Bridge> }）。
+      3. 窓やタブを閉じる前に page.requestClose() を呼ぶ。true なら閉じてよい。false なら処理を
+         止めているところなので、page の closeAllowed の合図を待ってから閉じる。
+      4. 終了するときは Bridge.shutdown(30) を呼ぶ。engine（page）は Bridge より先に壊す
+         （逆だと、残った画面が null の backend を読んで警告を出す）。
+    """
+    qml_dir = Path(resources) / "qml"
+    engine.addImportPath(str(qml_dir))
+    engine.addImageProvider(PROVIDER_ID, IconProvider(qml_dir / "SqlTool" / "icons"))

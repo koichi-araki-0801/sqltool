@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from sqltool import apply, catalog, jobs, model
-from sqltool.bridge import Bridge
+from sqltool.ui import Bridge
 from sqltool.model import ObjName, TargetRow
 from sqltool.jobs import Summary
 

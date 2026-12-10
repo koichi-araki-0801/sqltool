@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from sqltool import transfer
-from sqltool.model import Server, ObjName
+from sqltool.model import ObjName, Server
 
 
 def test_out_cmd():

@@ -2,8 +2,8 @@ import threading
 
 import pytest
 
-from sqltool import transfer, catalog, jobs
-from sqltool.model import ObjName, TargetRow, Server
+from sqltool import catalog, jobs, transfer
+from sqltool.model import ObjName, Server, TargetRow
 from sqltool.jobs import Ops, Step
 
 

@@ -10,7 +10,7 @@ from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 
-from sqltool.icons import PROVIDER_ID, IconProvider
+from sqltool import ui
 
 FONT_CANDIDATES = ("BIZ UDPGothic", "Yu Gothic UI", "Meiryo")  # 自前ポータルの spclient/fonts.py と同じ
 _REPO = Path(__file__).resolve().parent.parent
@@ -27,10 +27,8 @@ def resource_dir() -> Path:
 
 
 def create_engine(backend, resources: Path) -> QQmlApplicationEngine:
-    qml_dir = Path(resources) / "qml"
     engine = QQmlApplicationEngine()
-    engine.addImportPath(str(qml_dir))
-    engine.addImageProvider(PROVIDER_ID, IconProvider(qml_dir / "SqlTool" / "icons"))
+    ui.install(engine, resources)
     engine.rootContext().setContextProperty("backend", backend)
     engine.loadFromModule("SqlTool", "Main")
     return engine
@@ -52,8 +50,6 @@ def main(argv: list[str] | None = None) -> int:
 
         qInstallMessageHandler(handler)
 
-    from sqltool.bridge import Bridge  # Qt の設定の後に読む
-
     QQuickStyle.setStyle("Basic")
     app = QGuiApplication(argv)
     family = next((f for f in FONT_CANDIDATES if f in set(QFontDatabase.families())), "")
@@ -61,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         app.setFont(QFont(family, 10))
 
     base = base_dir()
-    backend = Bridge(base / "appconfig.json", base / "logs", base / "out")
+    backend = ui.Bridge(base / "appconfig.json", base / "logs", base / "out")
     engine = create_engine(backend, resource_dir())
     if not engine.rootObjects():
         return 1
