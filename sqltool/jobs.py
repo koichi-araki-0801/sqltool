@@ -14,6 +14,7 @@ from sqltool.model import Server, TargetRow
 
 
 # ---- runner ----------------------------------------------------------------
+# 選んだ操作を対象ごとに順に流す。
 
 @dataclass
 class Ops:
@@ -161,6 +162,8 @@ def run(cfg_src: Server, cfg_dst: Server, steps: list[Step], ops: Ops, out_dir: 
 
 
 # ---- jobs ------------------------------------------------------------------
+# 画面から頼まれる 2 つの仕事（対象の確認・実行）。Qt に頼らず、別のスレッドで呼ばれる。
+# ログは log(kind, msg) で返す。接続は connect(server, database) で作り、仕事の終わりに閉じる。
 
 Log = Callable[[str, str], None]
 CYCLE_WARN = "依存の順番を決められないため、入力の順で流します"

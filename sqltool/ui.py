@@ -20,6 +20,9 @@ from sqltool.model import AppConfig, ConfigError, LogFile
 
 
 # ---- bridge ----------------------------------------------------------------
+# QML から見える backend。設定・Excel・ログ・クリップボードと、仕事（jobs）の起動を受け持つ。
+# 仕事は別のスレッドで流し、画面のスレッドを止めない。合図（log・progress・finished・previewReady・
+# needsLargeConfirm）は、いったん内側の合図で画面のスレッドに送ってから出す（queued）。
 
 BUSY = "処理中です"
 
@@ -239,6 +242,8 @@ class Bridge(QObject):
 
 
 # ---- icons -----------------------------------------------------------------
+# QML のアイコン（image://sqltool-icon/<名前>/<色>）。自前ポータルの spclient/icons.py と同じ方式で、
+# SVG の currentColor を置き換え、物理の画素で描く。
 
 PROVIDER_ID = "sqltool-icon"  # 統合先の画像プロバイダとぶつからない名前
 _COLOR_RE = re.compile(r"^[0-9a-fA-F]{6}$")
@@ -282,10 +287,18 @@ def install(engine: QQmlEngine, resources: Path) -> None:
       1. install(engine, resources) を呼ぶ。
       2. Bridge(config_path, log_dir, out_dir) を作り、QML の SqlToolPage の backend に渡す
          （import SqlTool のあと SqlToolPage { backend: <その Bridge> }）。
-      3. 窓やタブを閉じる前に page.requestClose() を呼ぶ。true なら閉じてよい。false なら処理を
-         止めているところなので、page の closeAllowed の合図を待ってから閉じる。
+      3. 窓やタブを閉じる前に page.requestClose() を呼ぶ。true なら閉じてよい。false なら処理中で、
+         実行なら中止を出したところ、対象の確認（中止できない）なら終わるのを待っているところ。
+         page の closeAllowed の合図を待ってから閉じる。止まらないときに待つ上限は統合先が決め、
+         過ぎたら下の 4 へ進む。
       4. 終了するときは Bridge.shutdown(30) を呼ぶ。engine（page）は Bridge より先に壊す
          （逆だと、残った画面が null の backend を読んで警告を出す）。
+
+    ほかの前提:
+      - Bridge の Python の参照は統合先が持ち続ける（QML のプロパティは所有しない）。
+      - page は窓の中に置く。窓が無いと、page のダイアログ（Popup）が開かない。
+      - Theme（Theme.dark など）は engine 全体で 1 つ。統合先も Theme という名前のシングルトンを
+        持つなら、どちらに寄せるかを決める。
     """
     qml_dir = Path(resources) / "qml"
     engine.addImportPath(str(qml_dir))

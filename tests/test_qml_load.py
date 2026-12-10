@@ -406,8 +406,13 @@ def test_page_in_a_host_tab_opens_dialogs_and_asks_before_closing(qtbot, qtlog):
     _call(page, "runSelected", False)
     backend.set_running(True)
     assert _call(page, "requestClose") is False
-    assert ("cancel",) in backend.calls
+    assert _call(page, "requestClose") is False  # 2 回目は中止もログも重ねない
+    assert backend.calls.count(("cancel",)) == 1
+    assert _logged(backend).count(("WARN", "処理中のため、止めてから閉じます")) == 1
     assert window.property("closeAllowedCount") == 0
     backend.set_running(False)
     qtbot.waitUntil(lambda: window.property("closeAllowedCount") == 1, timeout=2000)
+    qtbot.wait(50)
+    assert window.property("closeAllowedCount") == 1  # 1 回だけ
+    assert _call(page, "requestClose") is True  # 止まったあとは閉じてよい
     assert [r.message for r in qtlog.records if r.type in BAD] == []
