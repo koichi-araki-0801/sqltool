@@ -2,9 +2,9 @@ import threading
 
 import pytest
 
-from sqltool import transfer, catalog, runner
+from sqltool import transfer, catalog, jobs
 from sqltool.model import ObjName, TargetRow, Server
-from sqltool.runner import Ops, Step
+from sqltool.jobs import Ops, Step
 
 
 def _t(kind="表", name="T", rows=1, identity=False, trigger=False):
@@ -20,7 +20,7 @@ def _ops(**kw):
 
 def test_plan_order_and_non_table_swap_warning():
     tbl, view = _t(name="A"), _t("ビュー", "V")
-    steps, warns = runner.plan_steps([tbl, view], _ops(), Server("dst"))
+    steps, warns = jobs.plan_steps([tbl, view], _ops(), Server("dst"))
     assert [(s.op, s.target.src.name) for s in steps] == [
         ("抽出", "A"), ("反映", "A"), ("入替", "A"), ("抽出", "V"), ("反映", "V")]
     assert warns == [("WARN", "D.dbo.V：ビューのため入替を飛ばします")]
@@ -28,7 +28,7 @@ def test_plan_order_and_non_table_swap_warning():
 
 def test_plan_prod_dry_run_skips_identity_and_trigger():
     a, b, c = _t(name="A", identity=True), _t(name="B", trigger=True), _t(name="C")
-    steps, warns = runner.plan_steps([a, b, c], _ops(extract=False, apply=False, dry_run=True),
+    steps, warns = jobs.plan_steps([a, b, c], _ops(extract=False, apply=False, dry_run=True),
                                      Server("prod", production=True))
     # 本番の dry-run では、IDENTITY・トリガーのある表は入替の代わりに確認だけ行う
     assert [(s.op, s.target.src.name) for s in steps] == [("確認", "A"), ("確認", "B"), ("入替", "C")]
@@ -39,13 +39,13 @@ def test_plan_prod_dry_run_skips_identity_and_trigger():
 
 
 def test_plan_prod_not_dry_run_keeps_identity():
-    steps, warns = runner.plan_steps([_t(identity=True)], _ops(extract=False, apply=False),
+    steps, warns = jobs.plan_steps([_t(identity=True)], _ops(extract=False, apply=False),
                                      Server("prod", production=True))
     assert len(steps) == 1 and warns == []
 
 
 def test_plan_nonprod_identity_warning():
-    steps, warns = runner.plan_steps([_t(identity=True)], _ops(extract=False, apply=False, dry_run=True),
+    steps, warns = jobs.plan_steps([_t(identity=True)], _ops(extract=False, apply=False, dry_run=True),
                                      Server("dev"))
     assert len(steps) == 1
     assert warns == [("WARN", "D.dbo.T：dry-run でも IDENTITY の現在値は進みます")]
@@ -54,7 +54,7 @@ def test_plan_nonprod_identity_warning():
 def test_large_tables():
     small, edge, big = _t(name="S", rows=10), _t(name="E", rows=1_000_000), _t(name="B", rows=1_000_001)
     view = _t("ビュー", "V")
-    assert runner.large_tables([small, edge, big, view], 1_000_000) == [big]
+    assert jobs.large_tables([small, edge, big, view], 1_000_000) == [big]
 
 
 def _targets(src_conn_for, names):
@@ -75,9 +75,9 @@ def test_run_continues_after_error(src_server, dst_server, src_conn, dst_conn, t
     c.commit()
     ts = _targets(src_conn, ["Fee", "顧客"])
     ops = _ops(extract=False, apply=False)
-    steps, _ = runner.plan_steps(ts, ops, dst_server)
+    steps, _ = jobs.plan_steps(ts, ops, dst_server)
     logs, prog = [], []
-    s = runner.run(src_server, dst_server, steps, ops, tmp_path,
+    s = jobs.run(src_server, dst_server, steps, ops, tmp_path,
                    lambda k, m: logs.append((k, m)), lambda *a: prog.append(a), threading.Event())
     assert (s.ok, s.error, s.skip, s.total, s.cancelled) == (1, 1, 0, 2, False)
     assert _count(c, "dbo.顧客") == 3
@@ -92,9 +92,9 @@ def test_run_extract_apply_and_skip_swap_after_failed_apply(src_server, dst_serv
     # Price は列が違うので反映は失敗し、入替は飛ばされる
     ts = _targets(src_conn, ["Price"])
     ops = _ops()
-    steps, _ = runner.plan_steps(ts, ops, dst_server)
+    steps, _ = jobs.plan_steps(ts, ops, dst_server)
     logs = []
-    s = runner.run(src_server, dst_server, steps, ops, tmp_path, lambda k, m: logs.append((k, m)),
+    s = jobs.run(src_server, dst_server, steps, ops, tmp_path, lambda k, m: logs.append((k, m)),
                    lambda *a: None, threading.Event())
     assert s.error == 1 and s.skip == 1 and s.ok == 1  # 抽出 ok・反映 error・入替 skip
     assert any("反映に失敗したため入替を飛ばします" in m for _, m in logs)
@@ -105,7 +105,7 @@ def test_run_extract_apply_and_skip_swap_after_failed_apply(src_server, dst_serv
 def test_cancel_rolls_back_current_table(src_server, dst_server, src_conn, dst_conn, tmp_path, monkeypatch):
     ts = _targets(src_conn, ["Fee", "顧客"])
     ops = _ops(extract=False, apply=False)
-    steps, _ = runner.plan_steps(ts, ops, dst_server)
+    steps, _ = jobs.plan_steps(ts, ops, dst_server)
     cancel = threading.Event()
     real, calls = transfer.run_bcp, []
 
@@ -118,7 +118,7 @@ def test_cancel_rolls_back_current_table(src_server, dst_server, src_conn, dst_c
 
     monkeypatch.setattr(transfer, "run_bcp", fake)
     logs = []
-    s = runner.run(src_server, dst_server, steps, ops, tmp_path, lambda k, m: logs.append((k, m)),
+    s = jobs.run(src_server, dst_server, steps, ops, tmp_path, lambda k, m: logs.append((k, m)),
                    lambda *a: None, cancel)
     assert s.cancelled is True and s.total == 2
     assert (s.ok, s.error, s.skip) == (0, 1, 0)
@@ -137,10 +137,10 @@ def test_run_folder_collision_gets_suffix(tmp_path, monkeypatch):
             import datetime
             return datetime.datetime(2026, 1, 2, 3, 4, 5)
 
-    monkeypatch.setattr(runner, "datetime", Fixed)
+    monkeypatch.setattr(jobs, "datetime", Fixed)
     logs = []
     for _ in range(2):
-        s = runner.run(Server("a"), Server("b"), [], _ops(), tmp_path, lambda k, m: logs.append((k, m)),
+        s = jobs.run(Server("a"), Server("b"), [], _ops(), tmp_path, lambda k, m: logs.append((k, m)),
                        lambda *a: None, threading.Event())
         assert s.cancelled is False
     assert sorted(p.name for p in tmp_path.iterdir()) == ["20260102_030405", "20260102_030405_2"]
@@ -152,11 +152,11 @@ def test_run_cancel_on_last_step_and_dry_kind_passthrough(tmp_path, monkeypatch)
 
     def fake_swap(*a, **k):
         cancel.set()
-        return runner.apply.Outcome("ok", [("DRY", "入替できます")])
+        return jobs.apply.Outcome("ok", [("DRY", "入替できます")])
 
-    monkeypatch.setattr(runner.transfer, "swap_table", fake_swap)
+    monkeypatch.setattr(jobs.transfer, "swap_table", fake_swap)
     logs = []
-    s = runner.run(Server("a"), Server("b"), [Step("入替", _t())], _ops(dry_run=True), tmp_path,
+    s = jobs.run(Server("a"), Server("b"), [Step("入替", _t())], _ops(dry_run=True), tmp_path,
                    lambda k, m: logs.append((k, m)), lambda *a: None, cancel)
     assert s.cancelled is True and s.ok == 1
     assert ("DRY", "入替できます") in logs
@@ -166,11 +166,11 @@ def test_run_cancel_on_last_step_and_dry_kind_passthrough(tmp_path, monkeypatch)
 def test_plan_same_server_same_table_skips_swap():
     t, other = _t(name="A"), _t(name="B")
     other.dst = ObjName("D", "dbo", "B2")
-    steps, warns = runner.plan_steps([t, other], _ops(extract=False, apply=False), Server("SRV"),
+    steps, warns = jobs.plan_steps([t, other], _ops(extract=False, apply=False), Server("SRV"),
                                      src=Server("srv"))
     assert [(s.op, s.target.src.name) for s in steps] == [("入替", "B")]
     assert warns == [("WARN", "D.dbo.A：移行元と移行先が同じ表です")]
-    steps, _ = runner.plan_steps([t], _ops(extract=False, apply=False), Server("SRV"), src=Server("other"))
+    steps, _ = jobs.plan_steps([t], _ops(extract=False, apply=False), Server("SRV"), src=Server("other"))
     assert len(steps) == 1
 
 
@@ -179,11 +179,11 @@ def test_run_dispatches_check_step(tmp_path, monkeypatch):
 
     def fake_check(src, dst, t):
         seen.append((src.server, dst.server, t.src.name))
-        return runner.apply.Outcome("skip", [("INFO", "確認だけ")])
+        return jobs.apply.Outcome("skip", [("INFO", "確認だけ")])
 
-    monkeypatch.setattr(runner.transfer, "check_table", fake_check)
+    monkeypatch.setattr(jobs.transfer, "check_table", fake_check)
     logs = []
-    s = runner.run(Server("a"), Server("b"), [Step("確認", _t())], _ops(dry_run=True), tmp_path,
+    s = jobs.run(Server("a"), Server("b"), [Step("確認", _t())], _ops(dry_run=True), tmp_path,
                    lambda k, m: logs.append((k, m)), lambda *a: None, threading.Event())
     assert seen == [("a", "b", "T")]
     assert (s.ok, s.error, s.skip) == (0, 0, 1)
@@ -192,7 +192,7 @@ def test_run_dispatches_check_step(tmp_path, monkeypatch):
 
 def test_run_reports_unresolved_rows(tmp_path):
     logs = []
-    runner.run(Server("a"), Server("b"), [], _ops(), tmp_path, lambda k, m: logs.append((k, m)),
+    jobs.run(Server("a"), Server("b"), [], _ops(), tmp_path, lambda k, m: logs.append((k, m)),
                lambda *a: None, threading.Event(), unresolved=2)
     assert logs[-1] == ("WARN", "完了：成功 0 ・失敗 0 ・飛ばし 0・解決できなかった行 2（全 0 手順）")
 
@@ -208,8 +208,8 @@ def test_run_src_connections_are_autocommit(tmp_path, monkeypatch):
         seen.append((server.server, autocommit))
         return Conn()
 
-    monkeypatch.setattr(runner.catalog, "connect", fake_connect)
-    monkeypatch.setattr(runner.apply, "apply_object", lambda *a: runner.apply.Outcome("ok", []))
-    runner.run(Server("a"), Server("b"), [Step("反映", _t())], _ops(), tmp_path, lambda k, m: None,
+    monkeypatch.setattr(jobs.catalog, "connect", fake_connect)
+    monkeypatch.setattr(jobs.apply, "apply_object", lambda *a: jobs.apply.Outcome("ok", []))
+    jobs.run(Server("a"), Server("b"), [Step("反映", _t())], _ops(), tmp_path, lambda k, m: None,
                lambda *a: None, threading.Event())
     assert sorted(seen) == [("a", True), ("b", False)]

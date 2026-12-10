@@ -14,7 +14,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from sqltool import catalog, jobs, model
 from sqltool.model import AppConfig, ConfigError, LogFile
-from sqltool.runner import Ops
+from sqltool.jobs import Ops
 
 BUSY = "処理中です"
 
