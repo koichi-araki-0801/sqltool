@@ -1,7 +1,9 @@
-"""表のデータを bcp とグローバル一時表で入れ替える。1 表の入替を 1 トランザクションで行う。"""
+"""表のデータの入替：bcp コマンドの組み立てと実行、グローバル一時表を使った 1 表 1 トランザクションの入替。Qt に依存しない。"""
+
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 from datetime import datetime
@@ -9,11 +11,76 @@ from pathlib import Path
 
 import pyodbc
 
-from sqltool import bcp, catalog, model
+from sqltool import catalog, model
 from sqltool.apply import Outcome
 from sqltool.catalog import Target
 from sqltool.model import ObjName, Server
 
+
+# ---- bcp -------------------------------------------------------------------
+
+class BcpError(Exception):
+    pass
+
+
+class BcpNotFound(Exception):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _trust(server: Server) -> list[str]:
+    return ["-u"] if server.trust_server_certificate else []
+
+
+def out_cmd(server: Server, obj: ObjName, file: Path) -> list[str]:
+    return ["bcp", obj.three_part(), "out", str(file), "-n", "-T", "-S", server.server, *_trust(server)]
+
+
+def in_cmd(server: Server, temp_table: str, file: Path) -> list[str]:
+    return ["bcp", f"tempdb..{temp_table}", "in", str(file), "-n", "-E", "-T", "-S", server.server, *_trust(server)]
+
+
+def run_bcp(cmd: list[str], cancel: threading.Event) -> None:
+    """bcp を動かす。中止が立てば kill して Cancelled。終了コードが 0 でなければ BcpError。"""
+    if cancel.is_set():
+        raise Cancelled()
+    try:
+        # 窓の exe から動かすので、bcp のコンソールの窓を出さない
+        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **flags)
+    except FileNotFoundError as e:
+        raise BcpNotFound() from e
+    chunks: list[bytes] = []
+    reader = threading.Thread(target=lambda: chunks.append(p.stdout.read()), daemon=True)
+    reader.start()
+    try:
+        while True:
+            try:
+                p.wait(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel.is_set():
+                    p.kill()
+                    p.wait()
+                    raise Cancelled() from None
+    except BaseException:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+        raise
+    finally:
+        reader.join(timeout=5)
+        p.stdout.close()
+    if p.returncode != 0:
+        text = b"".join(chunks).decode("oem", errors="replace")
+        tail = "\n".join(text.strip().splitlines()[-20:])
+        raise BcpError(tail or f"bcp が終了コード {p.returncode} で終わりました")
+
+
+# ---- swap ------------------------------------------------------------------
 
 def temp_name(obj: ObjName) -> str:
     safe = re.sub(r"[^0-9A-Za-z]", "_", obj.name)[:60]
@@ -147,17 +214,17 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
 
         backup = Path(folder) / "backup" / f"{t.dst.file_stem()}.bcp"
         backup.parent.mkdir(parents=True, exist_ok=True)
-        bcp.run(bcp.out_cmd(dst, t.dst, backup), cancel)
+        run_bcp(out_cmd(dst, t.dst, backup), cancel)
         msgs.append(("INFO", f"{d}：退避しました（{backup}）"))
         _check(cancel)
 
         data = tmpdir / "src.bcp"
-        bcp.run(bcp.out_cmd(src, t.src, data), cancel)
+        run_bcp(out_cmd(src, t.src, data), cancel)
         _check(cancel)
 
         cur.execute(f"SELECT TOP 0 * INTO {temp} FROM {t.dst.three_part()}")
         conn.commit()  # 一時表の作成を先に確定し、別接続の bcp が待たされないようにする
-        bcp.run(bcp.in_cmd(dst, temp, data), cancel)
+        run_bcp(in_cmd(dst, temp, data), cancel)
         _check(cancel)
 
         before = _count(cur, t.dst.three_part())
@@ -186,10 +253,10 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
             conn.commit()
             msgs.append(("INFO", f"{d}：入替しました"))
         return Outcome("ok", msgs)
-    except (_Cancel, bcp.Cancelled):
+    except (_Cancel, Cancelled):
         _rollback(conn)
         return err(f"{d}：中止しました（ROLLBACK 済み）")
-    except bcp.BcpNotFound:
+    except BcpNotFound:
         _rollback(conn)
         return err(f"{d}：bcp が見つかりません（SQL Server のコマンドラインツールを入れてください）")
     except Exception as e:  # noqa: BLE001 - どんな失敗でもその表だけ戻して次へ

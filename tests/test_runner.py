@@ -2,7 +2,7 @@ import threading
 
 import pytest
 
-from sqltool import bcp, catalog, runner
+from sqltool import transfer, catalog, runner
 from sqltool.model import ObjName, TargetRow, Server
 from sqltool.runner import Ops, Step
 
@@ -107,16 +107,16 @@ def test_cancel_rolls_back_current_table(src_server, dst_server, src_conn, dst_c
     ops = _ops(extract=False, apply=False)
     steps, _ = runner.plan_steps(ts, ops, dst_server)
     cancel = threading.Event()
-    real, calls = bcp.run, []
+    real, calls = transfer.run_bcp, []
 
     def fake(cmd, ev):
         real(cmd, ev)
         calls.append(cmd)
         if len(calls) == 3:  # 1 つ目の表の bcp in の中
             ev.set()
-            raise bcp.Cancelled()
+            raise transfer.Cancelled()
 
-    monkeypatch.setattr(bcp, "run", fake)
+    monkeypatch.setattr(transfer, "run_bcp", fake)
     logs = []
     s = runner.run(src_server, dst_server, steps, ops, tmp_path, lambda k, m: logs.append((k, m)),
                    lambda *a: None, cancel)
@@ -154,7 +154,7 @@ def test_run_cancel_on_last_step_and_dry_kind_passthrough(tmp_path, monkeypatch)
         cancel.set()
         return runner.apply.Outcome("ok", [("DRY", "入替できます")])
 
-    monkeypatch.setattr(runner.swap, "swap_table", fake_swap)
+    monkeypatch.setattr(runner.transfer, "swap_table", fake_swap)
     logs = []
     s = runner.run(Server("a"), Server("b"), [Step("入替", _t())], _ops(dry_run=True), tmp_path,
                    lambda k, m: logs.append((k, m)), lambda *a: None, cancel)
@@ -181,7 +181,7 @@ def test_run_dispatches_check_step(tmp_path, monkeypatch):
         seen.append((src.server, dst.server, t.src.name))
         return runner.apply.Outcome("skip", [("INFO", "確認だけ")])
 
-    monkeypatch.setattr(runner.swap, "check_table", fake_check)
+    monkeypatch.setattr(runner.transfer, "check_table", fake_check)
     logs = []
     s = runner.run(Server("a"), Server("b"), [Step("確認", _t())], _ops(dry_run=True), tmp_path,
                    lambda k, m: logs.append((k, m)), lambda *a: None, threading.Event())

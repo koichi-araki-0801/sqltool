@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from sqltool import apply, catalog, swap
+from sqltool import apply, catalog, transfer
 from sqltool.catalog import Target
 from sqltool.model import Server
 
@@ -117,9 +117,9 @@ def run(cfg_src: Server, cfg_dst: Server, steps: list[Step], ops: Ops, out_dir: 
                         out = apply.apply_object(conn_for("src", cfg_src, t.src.db),
                                                  conn_for("dst", cfg_dst, t.dst.db), t, folder, ops.dry_run)
                     elif step.op == "確認":
-                        out = swap.check_table(cfg_src, cfg_dst, t)
+                        out = transfer.check_table(cfg_src, cfg_dst, t)
                     else:
-                        out = swap.swap_table(cfg_src, cfg_dst, t, folder, ops.delete, ops.dry_run, cancel)
+                        out = transfer.swap_table(cfg_src, cfg_dst, t, folder, ops.delete, ops.dry_run, cancel)
                     for kind, msg in out.messages:
                         log(kind, msg)
                     status = out.status

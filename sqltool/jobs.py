@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pyodbc
 
-from sqltool import apply, catalog, model, runner, swap
+from sqltool import apply, catalog, model, runner, transfer
 from sqltool.catalog import Target
 from sqltool.model import Server, TargetRow
 
@@ -98,8 +98,8 @@ def dst_columns(conn, t: Target) -> list[str]:
 
 def types_differ(sconn, dconn, t: Target) -> bool:
     """入替と同じ決まりで、列の型・長さ・照合順序が違うか（列の名前・数・順番はそろっている前提）。"""
-    return swap.first_type_diff(swap.column_types(sconn.cursor(), t.src),
-                                swap.column_types(dconn.cursor(), t.dst)) is not None
+    return transfer.first_type_diff(transfer.column_types(sconn.cursor(), t.src),
+                                transfer.column_types(dconn.cursor(), t.dst)) is not None
 
 
 def _diff(src_text: str, dst_text: str | None, diff: str) -> list[str]:
@@ -140,7 +140,7 @@ def _item(conns: Conns, src: Server, dst: Server, t: Target, limit: int) -> tupl
     item["diff"] = cmp.diff
     item["tableDiffers"] = t.kind == "表" and cmp.definition_differs
     if t.kind == "表" and dst_text is not None:
-        item["columnsDiffer"] = (swap.columns_differ(t.columns, dst_columns(dconn, t))
+        item["columnsDiffer"] = (transfer.columns_differ(t.columns, dst_columns(dconn, t))
                                  or types_differ(sconn, dconn, t))
     # 新規でも反映で GRANT するので、移行先の DB にいない相手は数える
     item["missingPrincipals"] = apply.missing_principals(dconn, catalog.permissions(sconn, t))
