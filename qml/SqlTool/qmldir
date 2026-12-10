@@ -8,8 +8,6 @@ UiButton 1.0 UiButton.qml
 UiBadge 1.0 UiBadge.qml
 UiTextField 1.0 UiTextField.qml
 ThemeToggle 1.0 ThemeToggle.qml
-TableContainer 1.0 TableContainer.qml
-ErrorBanner 1.0 ErrorBanner.qml
 ConfirmDialog 1.0 ConfirmDialog.qml
 UiCheckBox 1.0 UiCheckBox.qml
 UiComboBox 1.0 UiComboBox.qml
