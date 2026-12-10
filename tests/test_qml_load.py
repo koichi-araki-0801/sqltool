@@ -150,6 +150,16 @@ def test_window_loads_without_warnings(qtbot, qtlog):
                                 ("INFO", "appconfig.json を読みました（移行元 1 台・移行先 1 台）")]
 
 
+def test_icons_come_from_the_provider(qtbot):
+    # 画像プロバイダの名前（sqltool-icon）と Icon の image:// がそろっていれば、アイコンは読める（読み終わって大きさがある）
+    _, window, _ = _load(qtbot, FakeBackend())
+    images = window.findChildren(QObject, "iconImage")
+    shown = [i for i in images if i.property("source").toString()]
+    assert shown
+    assert all(i.property("source").toString().startswith("image://sqltool-icon/") for i in shown)
+    assert all(i.property("progress") == 1.0 and i.property("implicitWidth") > 0 for i in shown)
+
+
 def test_config_error_disables_run_and_logs(qtbot, qtlog):
     backend = FakeBackend(config_error="appconfig.json の JSON が正しくありません")
     _, _, root = _load(qtbot, backend)

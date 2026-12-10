@@ -303,7 +303,7 @@ QtObject {
             objectName: "iconImage"
             anchors.fill: parent
             visible: root.name !== ""
-            source: root.name === "" ? "" : "image://icon/" + root.name + "/" + root.color.toString().slice(-6)
+            source: root.name === "" ? "" : "image://sqltool-icon/" + root.name + "/" + root.color.toString().slice(-6)
             sourceSize: Qt.size(Math.round(root.size * root.dpr), Math.round(root.size * root.dpr))
             smooth: true
             cache: true

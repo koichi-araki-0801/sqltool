@@ -29,7 +29,7 @@ def resource_dir() -> Path:
 def create_engine(backend, resources: Path) -> QQmlApplicationEngine:
     engine = QQmlApplicationEngine()
     ui.install(engine, resources)
-    engine.rootContext().setContextProperty("backend", backend)
+    engine.rootContext().setContextProperty("sqltoolBackend", backend)  # 読むのは SqlToolWindow だけ
     engine.loadFromModule("SqlTool", "SqlToolWindow")
     return engine
 

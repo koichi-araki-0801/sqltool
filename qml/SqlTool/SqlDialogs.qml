@@ -193,6 +193,9 @@ QtObject {
     // 見た目は ConfirmDialog（card の地・枠・角丸 16・影・背面の幕）に合わせた。
     component PreviewDialog: Popup {
         id: root
+        // 差分の行を読む backend（sqltool/ui.py の Bridge）。置く側が backend: page.backend のように id 付きで渡す
+        // （backend: backend と書くと束縛のループになり null になる）
+        property QtObject backend: null
         // backend.previewReady の items：
         // [{src, dst, kind, rows, diff, columnsDiffer, tableDiffers, identity, large, missingPrincipals, error}]
         property var items: []
@@ -384,7 +387,7 @@ QtObject {
                     anchors.fill: parent
                     anchors.margins: 8
                     clip: true
-                    model: root.selected < 0 ? [] : backend.diffLines(root.selected)
+                    model: root.selected < 0 || !root.backend ? [] : root.backend.diffLines(root.selected)
                     ScrollBar.vertical: ScrollBar {}
                     delegate: Rectangle {
                         required property var modelData

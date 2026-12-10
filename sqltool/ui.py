@@ -240,7 +240,7 @@ class Bridge(QObject):
 
 # ---- icons -----------------------------------------------------------------
 
-PROVIDER_ID = "icon"
+PROVIDER_ID = "sqltool-icon"  # 統合先の画像プロバイダとぶつからない名前
 _COLOR_RE = re.compile(r"^[0-9a-fA-F]{6}$")
 
 

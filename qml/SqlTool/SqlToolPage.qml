@@ -17,13 +17,16 @@ Page {
     // 見出しの帯（題名とライト・ダークの切替）。統合先が自分の見出しを持つなら false にする
     property bool showHeader: true
 
+    // 仕事を受け持つ backend（sqltool/ui.py の Bridge）。置く側が必ず渡す
+    required property QtObject backend
+
     readonly property bool excelMode: inputMode.currentIndex === 0
     readonly property bool dstProd: dstPicker.production
     // 抽出は移行元を読むだけなので、本番の確認は反映・入替を選んだときだけ
     readonly property bool writes: opApply.checked || opSwap.checked
     readonly property bool danger: dstProd && !dryRun.checked && writes
     readonly property bool anyOp: opExtract.checked || writes
-    readonly property bool configOk: backend.configError === ""
+    readonly property bool configOk: page.backend.configError === ""
     property string excelName: ""
 
     // 表の 1 行：移行元の名前、移行先の名前（任意）、前方一致。名前は DB を含む 3 部名。サーバーは上で選ぶ
@@ -42,7 +45,7 @@ Page {
         return s.join("\n")
     }
     // 画面から出すログ。backend がファイルに書き、log の合図で欄に戻ってくる
-    function log(kind, msg) { backend.writeLog(kind, msg) }
+    function log(kind, msg) { page.backend.writeLog(kind, msg) }
     function appendLog(kind, msg) {
         logs.append({ ts: now(), kind: kind, msg: msg })
         logView.positionViewAtEnd()
@@ -92,11 +95,11 @@ Page {
 
     // ---- 対象の確認（backend が移行元のカタログから探し、移行先の定義と比べる。結果は previewReady）----
     function openPreview() {
-        backend.preview(srcPicker.currentIndex, dstPicker.currentIndex, rowList())
+        page.backend.preview(srcPicker.currentIndex, dstPicker.currentIndex, rowList())
     }
 
     // ---- 実行（オブジェクトごとに 1 手順。失敗しても次へ進む）----
-    readonly property bool running: backend.running
+    readonly property bool running: page.backend.running
     property bool cancelRequested: false
     property int done: 0
     property int total: 0
@@ -111,12 +114,12 @@ Page {
 
     // 画面を閉じる前に呼ぶ。閉じてよければ true。処理中なら中止を出して false を返し、止まったら closeAllowed を出す
     function requestClose() {
-        if (!backend.running) return true
+        if (!page.backend.running) return true
         if (closeWhenIdle) return false
         closeWhenIdle = true
         cancelRequested = true
         log("WARN", "処理中のため、止めてから閉じます")
-        backend.cancel()
+        page.backend.cancel()
         return false
     }
     onRunningChanged: {
@@ -139,11 +142,11 @@ Page {
     function startRun(confirmLarge) {
         var r = lastRun
         cancelRequested = false; done = 0; total = 0; ngCount = 0; current = ""
-        runActive = backend.start(r.src, r.dst, r.rows, r.ops, r.out, confirmLarge)
+        runActive = page.backend.start(r.src, r.dst, r.rows, r.ops, r.out, confirmLarge)
     }
 
     Connections {
-        target: backend
+        target: page.backend
         function onLog(kind, msg) {
             page.appendLog(kind, msg)
             if (page.running && kind === "ERROR") page.ngCount++
@@ -164,8 +167,8 @@ Page {
     Component.onCompleted: {
         addRow(["", "", false])
         log("INFO", "起動しました")
-        if (backend.configError) log("ERROR", backend.configError)
-        else log("INFO", "appconfig.json を読みました（移行元 " + backend.sources.length + " 台・移行先 " + backend.targets.length + " 台）")
+        if (page.backend.configError) log("ERROR", page.backend.configError)
+        else log("INFO", "appconfig.json を読みました（移行元 " + page.backend.sources.length + " 台・移行先 " + page.backend.targets.length + " 台）")
     }
 
     header: Rectangle {
@@ -270,7 +273,7 @@ Page {
                 onClicked: {
                     page.cancelRequested = true
                     page.log("WARN", "中止を受け付けました。処理中のオブジェクトを ROLLBACK して止めます")
-                    backend.cancel()
+                    page.backend.cancel()
                 }
             }
         }
@@ -343,9 +346,9 @@ Page {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 12
-                            SqlControls.EnvPicker { id: srcPicker; label: "移行元"; servers: backend.sources; Layout.fillWidth: true }
+                            SqlControls.EnvPicker { id: srcPicker; label: "移行元"; servers: page.backend.sources; Layout.fillWidth: true }
                             SqlControls.Icon { name: "arrow-right"; size: 20; color: Theme.mutedForeground }
-                            SqlControls.EnvPicker { id: dstPicker; label: "移行先"; servers: backend.targets; Layout.fillWidth: true }
+                            SqlControls.EnvPicker { id: dstPicker; label: "移行先"; servers: page.backend.targets; Layout.fillWidth: true }
                         }
                     }
 
@@ -546,7 +549,7 @@ Page {
                             Layout.fillWidth: true
                             spacing: 8
                             Text { text: "出力先"; color: Theme.mutedForeground; font.pixelSize: Theme.font13 }
-                            SqlControls.UiTextField { id: outDir; text: backend.defaultOut; Layout.fillWidth: true; font.family: "Consolas"; font.pixelSize: Theme.font13 }
+                            SqlControls.UiTextField { id: outDir; text: page.backend.defaultOut; Layout.fillWidth: true; font.family: "Consolas"; font.pixelSize: Theme.font13 }
                             SqlControls.UiButton { variant: "outline"; iconName: "folder-open"; text: "参照"; onClicked: folderDialog.open() }
                         }
                         // 行う操作（複数を選ぶと 抽出 → 反映 → 入替 の順に続けて行う）
@@ -581,8 +584,8 @@ Page {
                     iconName: "file-text"
                     padding: 14
                     headerExtra: [
-                        SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "folder-open"; text: "ログを開く"; onClicked: backend.openLogFolder() },
-                        SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "copy"; text: "コピー"; onClicked: { backend.copyText(page.logText()); page.log("INFO", "ログをクリップボードに写しました") } },
+                        SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "folder-open"; text: "ログを開く"; onClicked: page.backend.openLogFolder() },
+                        SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "copy"; text: "コピー"; onClicked: { page.backend.copyText(page.logText()); page.log("INFO", "ログをクリップボードに写しました") } },
                         SqlControls.UiButton { variant: "ghost"; size: "sm"; iconName: "trash-2"; text: "クリア"; onClicked: logs.clear() }
                     ]
                     ListView {
@@ -633,15 +636,15 @@ Page {
         title: "Excel を選ぶ"
         nameFilters: ["Excel (*.xlsx)"]
         onAccepted: {
-            var r = backend.loadExcel(selectedFile)
+            var r = page.backend.loadExcel(selectedFile)
             if (!r.ok) { page.log("ERROR", "Excel を読めませんでした：" + r.error); return }
             targets.clear()
             for (var i = 0; i < r.rows.length; i++) page.addRow(r.rows[i])
-            page.excelName = backend.toLocalPath(selectedFile)
+            page.excelName = page.backend.toLocalPath(selectedFile)
             page.log("INFO", "Excel を読みました：" + r.name + "（" + targets.count + " 行）")
         }
     }
-    SqlDialogs.PreviewDialog { id: previewDialog; objectName: "previewDialog" }
+    SqlDialogs.PreviewDialog { id: previewDialog; objectName: "previewDialog"; backend: page.backend }
     SqlDialogs.ConfirmDialog {
         id: largeDialog
         objectName: "largeConfirm"
@@ -657,7 +660,7 @@ Page {
         onAccepted: {
             var rows = []
             for (var i = 0; i < targets.count; i++) { var r = targets.get(i); rows.push([r.srcName, r.dstName, r.prefix]) }
-            var res = backend.saveExcel(selectedFile, rows)
+            var res = page.backend.saveExcel(selectedFile, rows)
             page.log(res.ok ? "INFO" : "ERROR", res.ok ? "Excel に書き出しました：" + res.name : "書き出せませんでした：" + res.error)
         }
     }
@@ -669,13 +672,13 @@ Page {
         defaultSuffix: "xlsx"
         nameFilters: ["Excel (*.xlsx)"]
         onAccepted: {
-            var res = backend.saveTemplate(selectedFile)
+            var res = page.backend.saveTemplate(selectedFile)
             page.log(res.ok ? "INFO" : "ERROR", res.ok ? "ひな形を作りました：" + res.name : "作れませんでした：" + res.error)
         }
     }
     FolderDialog {
         id: folderDialog
         title: "出力先"
-        onAccepted: outDir.text = backend.toLocalPath(selectedFolder)
+        onAccepted: outDir.text = page.backend.toLocalPath(selectedFolder)
     }
 }

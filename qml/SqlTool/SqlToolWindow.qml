@@ -20,6 +20,7 @@ ApplicationWindow {
         id: page
         objectName: "sqlToolPage"
         anchors.fill: parent
+        backend: sqltoolBackend
         onCloseAllowed: win.close()
     }
 }
