@@ -3,28 +3,27 @@ from pathlib import Path
 
 import pytest
 
-from sqltool import catalog, swap
-from sqltool.names import ObjName
-from sqltool.rows import TargetRow
+from sqltool import catalog, transfer
+from sqltool.model import ObjName, TargetRow
 
 
 def test_temp_name_safe():
-    n = swap.temp_name(ObjName("D", "dbo", "顧客 x;--"))
+    n = transfer.temp_name(ObjName("D", "dbo", "顧客 x;--"))
     assert n.startswith("##swap_")
     assert n.replace("#", "").replace("_", "").isalnum()
     assert n.isascii()
 
 
 def test_expected_count():
-    assert swap.expected_count(True, 3, 10) == 10
-    assert swap.expected_count(False, 3, 10) == 13
+    assert transfer.expected_count(True, 3, 10) == 10
+    assert transfer.expected_count(False, 3, 10) == 13
 
 
 def test_columns_differ():
-    assert not swap.columns_differ(["a", "b"], ["a", "b"])
-    assert swap.columns_differ(["a", "b"], ["b", "a"])
-    assert swap.columns_differ(["a"], ["a", "b"])
-    assert swap.columns_differ(["a"], ["A2"])
+    assert not transfer.columns_differ(["a", "b"], ["a", "b"])
+    assert transfer.columns_differ(["a", "b"], ["b", "a"])
+    assert transfer.columns_differ(["a"], ["a", "b"])
+    assert transfer.columns_differ(["a"], ["A2"])
 
 
 def _target(src_conn, name):
@@ -45,7 +44,7 @@ def _temps(conn):
 def run(src_server, dst_server, src_conn, dst_conn, tmp_path):
     def go(name, delete=True, dry_run=False, cancel=None):
         t = _target(src_conn, name)
-        return swap.swap_table(src_server, dst_server, t, tmp_path, delete, dry_run, cancel or threading.Event())
+        return transfer.swap_table(src_server, dst_server, t, tmp_path, delete, dry_run, cancel or threading.Event())
     return go
 
 
@@ -129,7 +128,7 @@ def test_swap_cancel_before_start(run, dst_conn):
 def test_swap_cancel_during_bcp_in_drops_temp(run, dst_conn, monkeypatch):
     import tempfile
     ev = threading.Event()
-    real = swap.bcp.run
+    real = transfer.run_bcp
     calls = []
 
     def fake(cmd, cancel):
@@ -138,7 +137,7 @@ def test_swap_cancel_during_bcp_in_drops_temp(run, dst_conn, monkeypatch):
             ev.set()  # 一時表を作った後、bcp in の直前に中止
         return real(cmd, cancel)
 
-    monkeypatch.setattr(swap.bcp, "run", fake)
+    monkeypatch.setattr(transfer, "run_bcp", fake)
     out = run("Fee", cancel=ev)
     assert calls == ["out", "out", "in"]
     assert out.status == "error" and "中止しました" in out.messages[-1][1]
@@ -213,7 +212,7 @@ def test_swap_logs_backup_path(run, tmp_path):
 @pytest.fixture
 def check(src_server, dst_server, src_conn):
     def go(name):
-        return swap.check_table(src_server, dst_server, _target(src_conn, name))
+        return transfer.check_table(src_server, dst_server, _target(src_conn, name))
     return go
 
 

@@ -1,7 +1,7 @@
 import getpass
 import os
 
-from sqltool.logfile import LogFile
+from sqltool.model import LogFile
 
 
 def test_logfile_appends_and_user_line(tmp_path):

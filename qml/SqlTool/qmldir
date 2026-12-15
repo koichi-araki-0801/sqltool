@@ -1,20 +1,6 @@
 module SqlTool
 singleton Theme 1.0 Theme.qml
-Main 1.0 Main.qml
-Card 1.0 Card.qml
-FocusRing 1.0 FocusRing.qml
-Icon 1.0 Icon.qml
-UiButton 1.0 UiButton.qml
-UiBadge 1.0 UiBadge.qml
-UiTextField 1.0 UiTextField.qml
-ThemeToggle 1.0 ThemeToggle.qml
-TableContainer 1.0 TableContainer.qml
-ErrorBanner 1.0 ErrorBanner.qml
-ConfirmDialog 1.0 ConfirmDialog.qml
-UiCheckBox 1.0 UiCheckBox.qml
-UiComboBox 1.0 UiComboBox.qml
-Section 1.0 Section.qml
-EnvPicker 1.0 EnvPicker.qml
-ProdConfirmDialog 1.0 ProdConfirmDialog.qml
-SegmentedToggle 1.0 SegmentedToggle.qml
-PreviewDialog 1.0 PreviewDialog.qml
+SqlToolPage 1.0 SqlToolPage.qml
+SqlToolWindow 1.0 SqlToolWindow.qml
+SqlControls 1.0 SqlControls.qml
+SqlDialogs 1.0 SqlDialogs.qml

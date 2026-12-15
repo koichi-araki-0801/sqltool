@@ -1,4 +1,4 @@
-"""Main.qml を偽の backend で読み、警告が無いことと、合図のつなぎを確かめる。"""
+"""SqlToolWindow（中に SqlToolPage）を偽の backend で読み、警告が無いことと、合図のつなぎを確かめる。"""
 from PySide6.QtCore import Property, QMetaObject, QObject, Q_ARG, Q_RETURN_ARG, QtMsgType, QUrl, Signal, Slot
 import pytest
 
@@ -107,20 +107,25 @@ def _drop_engines(qtbot):
     """エンジンを backend より先に消す（逆だと、残ったエンジンが null の backend を読んで警告を出す）。"""
     yield
     while _ALIVE:
-        engine, backend = _ALIVE.pop()
+        engine, backend, window, page = _ALIVE.pop()
         for root in engine.rootObjects():
             root.close()
         engine.deleteLater()
         qtbot.wait(20)
-        del engine, backend
+        del engine, backend, window, page
 
 
 def _load(qtbot, backend):
+    """(engine, 窓, 画面の本体) を返す。関数とプロパティは本体で、close と visible は窓で確かめる。"""
     engine = create_engine(backend, resource_dir())
-    _ALIVE.append((engine, backend))
-    assert engine.rootObjects()
+    window = engine.rootObjects()[0] if engine.rootObjects() else None
+    page = window.findChild(QObject, "sqlToolPage") if window else None
+    # 窓の Python の包みも試験の終わりまで残す。窓の包みが先に消えると、本体の包みが
+    # 「already deleted」になって読めなくなった（PySide の包みの扱い。窓そのものは残っている）
+    _ALIVE.append((engine, backend, window, page))
+    assert page is not None
     qtbot.wait(100)
-    return engine, engine.rootObjects()[0]
+    return engine, window, page
 
 
 def _call(obj, method, *args):
@@ -136,7 +141,7 @@ def _find(root, name):
     return root.findChild(QObject, name)
 
 
-def test_main_qml_loads_without_warnings(qtbot, qtlog):
+def test_window_loads_without_warnings(qtbot, qtlog):
     backend = FakeBackend()
     _load(qtbot, backend)
     qtbot.wait(200)  # 遅れて出る束縛のエラーも拾う
@@ -145,9 +150,19 @@ def test_main_qml_loads_without_warnings(qtbot, qtlog):
                                 ("INFO", "appconfig.json を読みました（移行元 1 台・移行先 1 台）")]
 
 
+def test_icons_come_from_the_provider(qtbot):
+    # 画像プロバイダの名前（sqltool-icon）と Icon の image:// がそろっていれば、アイコンは読める（読み終わって大きさがある）
+    _, window, _ = _load(qtbot, FakeBackend())
+    images = window.findChildren(QObject, "iconImage")
+    shown = [i for i in images if i.property("source").toString()]
+    assert shown
+    assert all(i.property("source").toString().startswith("image://sqltool-icon/") for i in shown)
+    assert all(i.property("progress") == 1.0 and i.property("implicitWidth") > 0 for i in shown)
+
+
 def test_config_error_disables_run_and_logs(qtbot, qtlog):
     backend = FakeBackend(config_error="appconfig.json の JSON が正しくありません")
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["D.dbo.T", "", False])
     assert _find(root, "runButton").property("enabled") is False
     assert _find(root, "previewButton").property("enabled") is False
@@ -157,7 +172,7 @@ def test_config_error_disables_run_and_logs(qtbot, qtlog):
 
 def test_run_starts_backend_and_large_confirm_restarts(qtbot):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["[D].[dbo].[T]", "", True])
     _find(root, "runButton").clicked.emit()
     starts = [c for c in backend.calls if c[0] == "start"]
@@ -178,7 +193,7 @@ def test_run_starts_backend_and_large_confirm_restarts(qtbot):
 
 def test_run_without_ops_warns(qtbot):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["D.dbo.T", "", False])
     _find(root, "opExtract").setProperty("checked", False)
     _call(root, "runSelected", False)
@@ -188,7 +203,7 @@ def test_run_without_ops_warns(qtbot):
 
 def test_progress_finished_and_cancel(qtbot):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "runSelected", False)  # start が True を返したので実行中（runActive）
     backend.set_running(True)
     assert _find(root, "stopButton").property("visible") is True
@@ -210,7 +225,7 @@ def test_progress_finished_and_cancel(qtbot):
 def test_preview_hides_stop_and_progress(qtbot):
     # 対象の確認は止められないので、中止のボタンも進み具合も出さない
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _find(root, "previewButton").clicked.emit()
     backend.set_running(True)
     assert _find(root, "stopButton").property("visible") is False
@@ -229,7 +244,7 @@ def _items_under(item):
 
 def test_preview_rows_show_warning_badges(qtbot, qtlog):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
             "columnsDiffer": True, "tableDiffers": True, "identity": True, "large": True,
             "missingPrincipals": ["role_read", "u1"], "error": ""}
@@ -253,21 +268,21 @@ def test_preview_rows_show_warning_badges(qtbot, qtlog):
 
 def test_close_while_running_cancels_then_closes(qtbot):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, window, root = _load(qtbot, backend)
     _call(root, "runSelected", False)
     backend.set_running(True)
-    root.close()
-    assert root.property("visible") is True
+    window.close()
+    assert window.property("visible") is True
     assert ("cancel",) in backend.calls
     assert ("WARN", "処理中のため、止めてから閉じます") in _logged(backend)
-    root.close()  # もう一度押しても、ログも中止も重ねない
+    window.close()  # もう一度押しても、ログも中止も重ねない
     assert _logged(backend).count(("WARN", "処理中のため、止めてから閉じます")) == 1
     backend.set_running(False)
-    qtbot.waitUntil(lambda: root.property("visible") is False, timeout=2000)
+    qtbot.waitUntil(lambda: window.property("visible") is False, timeout=2000)
 
 
 def test_blank_row_prefills_db_with_brackets(qtbot):
-    _, root = _load(qtbot, FakeBackend())
+    _, _, root = _load(qtbot, FakeBackend())
     _call(root, "addRow", ["[My.DB].[dbo].[t]", "", False])
     _call(root, "addBlankRow")
     rows = _call(root, "rowList")
@@ -279,7 +294,7 @@ def test_blank_row_prefills_db_with_brackets(qtbot):
 
 def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["D.dbo.T", "", False])
     _find(root, "previewButton").clicked.emit()
     assert [c[0] for c in backend.calls].count("preview") == 1
@@ -302,16 +317,102 @@ def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):
     ("[My.DB].[dbo].[t]", "[My.DB].dbo.t"),  # 点を含む部分は角かっこを残す（外すと分け方が変わる）
 ])
 def test_unbracket_keeps_parts_with_dots(qtbot, given, want):
-    _, root = _load(qtbot, FakeBackend())
+    _, _, root = _load(qtbot, FakeBackend())
     assert _call(root, "unbracket", given) == want
 
 
 def test_template_button_uses_save_template(qtbot, qtlog):
     backend = FakeBackend()
-    _, root = _load(qtbot, backend)
+    _, _, root = _load(qtbot, backend)
     dialog = _find(root, "templateDialog")
     assert dialog is not None
     dialog.accepted.emit()
     assert ("saveTemplate",) in backend.calls
     assert not any(c[0] == "saveExcel" for c in backend.calls)
+    assert [r.message for r in qtlog.records if r.type in BAD] == []
+
+
+# ---- 統合先のアプリを模す：窓の中の TabBar と StackLayout に、1 枚として SqlToolPage を置く ----
+_HOST = b"""
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import SqlTool
+
+ApplicationWindow {
+    id: host
+    width: 1200; height: 900
+    visible: true
+    property int closeAllowedCount: 0
+    header: TabBar {
+        id: bar
+        currentIndex: 1
+        TabButton { text: "Host" }
+        TabButton { text: "SQL" }
+    }
+    StackLayout {
+        anchors.fill: parent
+        currentIndex: bar.currentIndex
+        Item {}
+        SqlToolPage {
+            objectName: "sqlToolPage"
+            backend: hostBackend
+            showHeader: false
+            onCloseAllowed: host.closeAllowedCount++
+        }
+    }
+}
+"""
+
+
+def _load_in_host(qtbot, backend):
+    from PySide6.QtQml import QQmlApplicationEngine
+
+    from sqltool import ui
+
+    engine = QQmlApplicationEngine()
+    ui.install(engine, resource_dir())
+    engine.rootContext().setContextProperty("hostBackend", backend)
+    engine.loadData(_HOST, QUrl("host.qml"))
+    window = engine.rootObjects()[0] if engine.rootObjects() else None
+    page = window.findChild(QObject, "sqlToolPage") if window else None
+    _ALIVE.append((engine, backend, window, page))
+    assert page is not None
+    qtbot.wait(100)
+    return engine, window, page
+
+
+def test_page_in_a_host_tab_opens_dialogs_and_asks_before_closing(qtbot, qtlog):
+    backend = FakeBackend()
+    _, window, page = _load_in_host(qtbot, backend)
+    assert ("INFO", "起動しました") in _logged(backend)
+
+    # 窓が無いと Popup は黙って開かない。統合先の窓の中では開くこと
+    backend.needsLargeConfirm.emit(2, 1000000)
+    large = _find(page, "largeConfirm")
+    qtbot.waitUntil(lambda: large.property("opened") is True, timeout=2000)
+    _call(large, "decide", False)
+    item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
+            "columnsDiffer": False, "large": False, "missingPrincipals": [], "error": ""}
+    backend.previewReady.emit({"ok": True, "error": "", "items": [item]})
+    preview = _find(page, "previewDialog")
+    qtbot.waitUntil(lambda: preview.property("opened") is True, timeout=2000)
+    _call(preview, "select", 0)
+    qtbot.wait(50)
+    assert ("diffLines", 0) in backend.calls  # backend は id 付きで渡り、null になっていない
+
+    # 閉じる前の問い合わせ：止まっていれば true。処理中なら中止を出して false、止まったら closeAllowed
+    assert _call(page, "requestClose") is True
+    _call(page, "runSelected", False)
+    backend.set_running(True)
+    assert _call(page, "requestClose") is False
+    assert _call(page, "requestClose") is False  # 2 回目は中止もログも重ねない
+    assert backend.calls.count(("cancel",)) == 1
+    assert _logged(backend).count(("WARN", "処理中のため、止めてから閉じます")) == 1
+    assert window.property("closeAllowedCount") == 0
+    backend.set_running(False)
+    qtbot.waitUntil(lambda: window.property("closeAllowedCount") == 1, timeout=2000)
+    qtbot.wait(50)
+    assert window.property("closeAllowedCount") == 1  # 1 回だけ
+    assert _call(page, "requestClose") is True  # 止まったあとは閉じてよい
     assert [r.message for r in qtlog.records if r.type in BAD] == []

@@ -1,7 +1,9 @@
-"""表のデータを bcp とグローバル一時表で入れ替える。1 表の入替を 1 トランザクションで行う。"""
+"""表のデータの入替：bcp コマンドの組み立てと実行、グローバル一時表を使った 1 表 1 トランザクションの入替。Qt に依存しない。"""
+
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 from datetime import datetime
@@ -9,12 +11,76 @@ from pathlib import Path
 
 import pyodbc
 
-from sqltool import bcp, db
+from sqltool import catalog, model
 from sqltool.apply import Outcome
 from sqltool.catalog import Target
-from sqltool.config import Server
-from sqltool.names import ObjName, quote
+from sqltool.model import ObjName, Server
 
+
+# ---- bcp -------------------------------------------------------------------
+
+class BcpError(Exception):
+    pass
+
+
+class BcpNotFound(Exception):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _trust(server: Server) -> list[str]:
+    return ["-u"] if server.trust_server_certificate else []
+
+
+def out_cmd(server: Server, obj: ObjName, file: Path) -> list[str]:
+    return ["bcp", obj.three_part(), "out", str(file), "-n", "-T", "-S", server.server, *_trust(server)]
+
+
+def in_cmd(server: Server, temp_table: str, file: Path) -> list[str]:
+    return ["bcp", f"tempdb..{temp_table}", "in", str(file), "-n", "-E", "-T", "-S", server.server, *_trust(server)]
+
+
+def run_bcp(cmd: list[str], cancel: threading.Event) -> None:
+    """bcp を動かす。中止が立てば kill して Cancelled。終了コードが 0 でなければ BcpError。"""
+    if cancel.is_set():
+        raise Cancelled()
+    try:
+        # 窓の exe から動かすので、bcp のコンソールの窓を出さない
+        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **flags)
+    except FileNotFoundError as e:
+        raise BcpNotFound() from e
+    chunks: list[bytes] = []
+    reader = threading.Thread(target=lambda: chunks.append(p.stdout.read()), daemon=True)
+    reader.start()
+    try:
+        while True:
+            try:
+                p.wait(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel.is_set():
+                    p.kill()
+                    p.wait()
+                    raise Cancelled() from None
+    except BaseException:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+        raise
+    finally:
+        reader.join(timeout=5)
+        p.stdout.close()
+    if p.returncode != 0:
+        text = b"".join(chunks).decode("oem", errors="replace")
+        tail = "\n".join(text.strip().splitlines()[-20:])
+        raise BcpError(tail or f"bcp が終了コード {p.returncode} で終わりました")
+
+
+# ---- swap ------------------------------------------------------------------
 
 def temp_name(obj: ObjName) -> str:
     safe = re.sub(r"[^0-9A-Za-z]", "_", obj.name)[:60]
@@ -94,7 +160,7 @@ def _mismatch(src: Server, cur, t: Target, dst_names: list[str]) -> str | None:
     d = t.dst.display()
     if columns_differ(t.columns, dst_names):
         return f"{d}：移行元と列が違うため入替しません"
-    sconn = db.connect(src, t.src.db, autocommit=True)
+    sconn = catalog.connect(src, t.src.db, autocommit=True)
     try:
         src_types = column_types(sconn.cursor(), t.src)
     finally:
@@ -132,7 +198,7 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
     temp = temp_name(t.dst)
     conn = None
     try:
-        conn = db.connect(dst, t.dst.db)
+        conn = catalog.connect(dst, t.dst.db)
         cur = conn.cursor()
         if _table_missing(cur, t):
             return _missing_outcome(t, dry_run)
@@ -148,23 +214,23 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
 
         backup = Path(folder) / "backup" / f"{t.dst.file_stem()}.bcp"
         backup.parent.mkdir(parents=True, exist_ok=True)
-        bcp.run(bcp.out_cmd(dst, t.dst, backup), cancel)
+        run_bcp(out_cmd(dst, t.dst, backup), cancel)
         msgs.append(("INFO", f"{d}：退避しました（{backup}）"))
         _check(cancel)
 
         data = tmpdir / "src.bcp"
-        bcp.run(bcp.out_cmd(src, t.src, data), cancel)
+        run_bcp(out_cmd(src, t.src, data), cancel)
         _check(cancel)
 
         cur.execute(f"SELECT TOP 0 * INTO {temp} FROM {t.dst.three_part()}")
         conn.commit()  # 一時表の作成を先に確定し、別接続の bcp が待たされないようにする
-        bcp.run(bcp.in_cmd(dst, temp, data), cancel)
+        run_bcp(in_cmd(dst, temp, data), cancel)
         _check(cancel)
 
         before = _count(cur, t.dst.three_part())
         n_src = _count(cur, temp)
         tbl = t.dst.three_part()
-        collist = ", ".join(quote(c) for c in insert_cols)
+        collist = ", ".join(model.quote(c) for c in insert_cols)
         if delete:
             cur.execute(f"DELETE FROM {tbl}")
         _check(cancel)
@@ -187,10 +253,10 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
             conn.commit()
             msgs.append(("INFO", f"{d}：入替しました"))
         return Outcome("ok", msgs)
-    except (_Cancel, bcp.Cancelled):
+    except (_Cancel, Cancelled):
         _rollback(conn)
         return err(f"{d}：中止しました（ROLLBACK 済み）")
-    except bcp.BcpNotFound:
+    except BcpNotFound:
         _rollback(conn)
         return err(f"{d}：bcp が見つかりません（SQL Server のコマンドラインツールを入れてください）")
     except Exception as e:  # noqa: BLE001 - どんな失敗でもその表だけ戻して次へ
@@ -212,7 +278,7 @@ def check_table(src: Server, dst: Server, t: Target) -> Outcome:
     d = t.dst.display()
     conn = sconn = None
     try:
-        conn = db.connect(dst, t.dst.db, autocommit=True)
+        conn = catalog.connect(dst, t.dst.db, autocommit=True)
         cur = conn.cursor()
         if _table_missing(cur, t):
             return _missing_outcome(t, True)
@@ -220,7 +286,7 @@ def check_table(src: Server, dst: Server, t: Target) -> Outcome:
         if bad:
             return Outcome("error", [("ERROR", bad)])
         m = _count(cur, t.dst.three_part())
-        sconn = db.connect(src, t.src.db, autocommit=True)
+        sconn = catalog.connect(src, t.src.db, autocommit=True)
         n = _count(sconn.cursor(), t.src.three_part())
         return Outcome("skip", [("INFO", f"{d}：確認だけ行いました（移行元 {n} 行・移行先 {m} 行。"
                                          "本番の dry-run のため入替は流しません）")])

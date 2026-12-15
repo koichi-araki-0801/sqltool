@@ -1,6 +1,6 @@
 import json
 import pytest
-from sqltool.config import load_config, ConfigError
+from sqltool.model import ConfigError, load_config
 
 def _write(tmp_path, text):
     p = tmp_path / "appconfig.json"

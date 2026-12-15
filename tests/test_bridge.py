@@ -4,11 +4,10 @@ import threading
 
 import pytest
 
-from sqltool import apply, catalog, jobs, runner, scripter, sqltext
-from sqltool.bridge import Bridge
-from sqltool.names import ObjName
-from sqltool.rows import TargetRow
-from sqltool.runner import Summary
+from sqltool import apply, catalog, jobs, model
+from sqltool.ui import Bridge
+from sqltool.model import ObjName, TargetRow
+from sqltool.jobs import Summary
 
 
 class FakeConn:
@@ -75,15 +74,15 @@ def stub_resolve(monkeypatch):
 def stub_scripts(monkeypatch):
     """移行元・移行先の定義、権限、移行先の列を名前で差し替える。"""
     box = {"src": {}, "dst": {}, "perms": {}, "missing": [], "dst_cols": {}, "types_differ": set()}
-    monkeypatch.setattr(scripter, "script_for", lambda conn, t: box["src"][t.src.name])
+    monkeypatch.setattr(catalog, "script_for", lambda conn, t: box["src"][t.src.name])
     monkeypatch.setattr(apply, "current_script", lambda conn, t: box["dst"].get(t.dst.name))
-    monkeypatch.setattr(scripter, "permissions", lambda conn, t: box["perms"].get(t.src.name, []))
+    monkeypatch.setattr(catalog, "permissions", lambda conn, t: box["perms"].get(t.src.name, []))
     monkeypatch.setattr(apply, "missing_principals", lambda conn, perms: list(box["missing"]) if perms else [])
     monkeypatch.setattr(jobs, "dst_columns", lambda conn, t: box["dst_cols"].get(t.dst.name, []))
     monkeypatch.setattr(jobs, "types_differ", lambda sconn, dconn, t: t.dst.name in box["types_differ"])
 
     def compare(sconn, dconn, t):
-        diff = sqltext.compare(box["src"][t.src.name], box["dst"].get(t.dst.name))
+        diff = model.compare_text(box["src"][t.src.name], box["dst"].get(t.dst.name))
         return apply.Comparison(diff, diff == "違う")
     monkeypatch.setattr(apply, "compare", compare)
     return box
@@ -140,7 +139,7 @@ def test_bridge_preview_reports_missing_principals_and_columns(qtbot, bridge, st
     stub_scripts["src"] = {"Fee": "T", "v_Fee": "V"}
     stub_scripts["dst"] = {"Fee": "T"}
     stub_scripts["dst_cols"] = {"Fee": ["a"]}
-    stub_scripts["perms"] = {"v_Fee": [scripter.Permission("GRANT", "SELECT", "role_read", ())]}
+    stub_scripts["perms"] = {"v_Fee": [catalog.Permission("GRANT", "SELECT", "role_read", ())]}
     stub_scripts["missing"] = ["role_read"]
     res = _preview(qtbot, bridge, [["D.dbo.Fee", "", True]])
     fee, view = res["items"]
@@ -214,7 +213,7 @@ def test_bridge_start_emits_progress_and_finished(qtbot, bridge, stub_resolve, m
         progress(1, 1, "")
         return Summary(1, 0, 0, 1, False)
 
-    monkeypatch.setattr(runner, "run", fake_run)
+    monkeypatch.setattr(jobs, "run", fake_run)
     prog = []
     bridge.progress.connect(lambda d, t, c: prog.append((d, t, c)))
     with qtbot.waitSignal(bridge.finished, timeout=5000) as blocker:
@@ -223,7 +222,7 @@ def test_bridge_start_emits_progress_and_finished(qtbot, bridge, stub_resolve, m
     assert blocker.args == [1, 0, 0, 1, False]
     assert prog and prog[0] == (0, 1, "抽出 D.dbo.Fee")
     assert seen["steps"] == [("抽出", "Fee")] and seen["src"] == "SRC" and seen["dst"] == "DST"
-    assert seen["ops"] == runner.Ops(extract=True, apply=False, swap=False, delete=False, dry_run=True)
+    assert seen["ops"] == jobs.Ops(extract=True, apply=False, swap=False, delete=False, dry_run=True)
     assert str(seen["out"]) == str(tmp_path / "o")
     assert bridge.running is False
     text = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "logs").glob("*.log"))
@@ -233,7 +232,7 @@ def test_bridge_start_emits_progress_and_finished(qtbot, bridge, stub_resolve, m
 def test_bridge_start_uses_default_out_when_blank(qtbot, bridge, stub_resolve, monkeypatch, tmp_path):
     stub_resolve["targets"] = [_t("Fee")]
     seen = {}
-    monkeypatch.setattr(runner, "run", lambda *a, **k: seen.setdefault("out", a[4]) and Summary(0, 0, 0, 0, False))
+    monkeypatch.setattr(jobs, "run", lambda *a, **k: seen.setdefault("out", a[4]) and Summary(0, 0, 0, 0, False))
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         _start(bridge, out="  ")
     assert str(seen["out"]) == str(tmp_path / "out")
@@ -248,7 +247,7 @@ def test_bridge_cancel_sets_event(qtbot, bridge, stub_resolve, monkeypatch):
         assert cancel.wait(5)
         return Summary(0, 0, 0, 1, True)
 
-    monkeypatch.setattr(runner, "run", fake_run)
+    monkeypatch.setattr(jobs, "run", fake_run)
     with qtbot.waitSignal(bridge.finished, timeout=5000) as blocker:
         assert _start(bridge) is True
         assert entered.wait(5)
@@ -265,7 +264,7 @@ def test_bridge_shutdown_cancels_and_joins(qtbot, bridge, stub_resolve, monkeypa
         cancel.wait(5)
         return Summary(0, 0, 0, 1, True)
 
-    monkeypatch.setattr(runner, "run", fake_run)
+    monkeypatch.setattr(jobs, "run", fake_run)
     assert bridge.shutdown(1) is True  # 仕事が無ければすぐ返る
     assert _start(bridge) is True
     assert entered.wait(5)
@@ -286,7 +285,7 @@ def test_bridge_open_log_folder_uses_current_folder(bridge, tmp_path, monkeypatc
 def test_bridge_start_asks_before_large_tables(qtbot, bridge, stub_resolve, monkeypatch, logs):
     stub_resolve["targets"] = [_t("Big", rows=101), _t("Small", rows=100), _t("v_X", "ビュー")]
     ran = []
-    monkeypatch.setattr(runner, "run", lambda *a, **k: ran.append(1) or Summary(0, 0, 0, 0, False))
+    monkeypatch.setattr(jobs, "run", lambda *a, **k: ran.append(1) or Summary(0, 0, 0, 0, False))
     ops = {"extract": False, "apply": False, "swap": True, "delete": False, "dryRun": False}
     with qtbot.waitSignal(bridge.needsLargeConfirm, timeout=5000) as blocker:
         assert _start(bridge, ops=ops) is True
@@ -304,7 +303,7 @@ def test_bridge_start_passes_unresolved_rows(qtbot, bridge, stub_resolve, monkey
     stub_resolve["targets"] = [_t("Fee")]
     stub_resolve["errors"] = ["D.dbo.zz：移行元に見つかりません"]
     seen = {}
-    monkeypatch.setattr(runner, "run", lambda *a, **k: seen.update(k) or Summary(1, 0, 0, 1, False))
+    monkeypatch.setattr(jobs, "run", lambda *a, **k: seen.update(k) or Summary(1, 0, 0, 1, False))
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         assert _start(bridge, rows=[["D.dbo.Fee", "", False], ["nodot", "", False], ["", "", False],
                                     ["D.dbo.zz", "", False]]) is True
@@ -314,9 +313,9 @@ def test_bridge_start_passes_unresolved_rows(qtbot, bridge, stub_resolve, monkey
 def test_bridge_start_passes_src_to_plan(qtbot, bridge, stub_resolve, monkeypatch):
     stub_resolve["targets"] = [_t("Fee")]
     seen = {}
-    real = runner.plan_steps
-    monkeypatch.setattr(runner, "plan_steps", lambda *a, **k: seen.update(k) or real(*a, **k))
-    monkeypatch.setattr(runner, "run", lambda *a, **k: Summary(0, 0, 0, 0, False))
+    real = jobs.plan_steps
+    monkeypatch.setattr(jobs, "plan_steps", lambda *a, **k: seen.update(k) or real(*a, **k))
+    monkeypatch.setattr(jobs, "run", lambda *a, **k: Summary(0, 0, 0, 0, False))
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         _start(bridge)
     assert seen["src"].server == "SRC"
@@ -324,7 +323,7 @@ def test_bridge_start_passes_src_to_plan(qtbot, bridge, stub_resolve, monkeypatc
 
 def test_bridge_large_tables_only_matter_for_swap(qtbot, bridge, stub_resolve, monkeypatch):
     stub_resolve["targets"] = [_t("Big", rows=101)]
-    monkeypatch.setattr(runner, "run", lambda *a, **k: Summary(1, 0, 0, 1, False))
+    monkeypatch.setattr(jobs, "run", lambda *a, **k: Summary(1, 0, 0, 1, False))
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         assert _start(bridge) is True
 
@@ -332,7 +331,7 @@ def test_bridge_large_tables_only_matter_for_swap(qtbot, bridge, stub_resolve, m
 def test_bridge_rejects_second_job_while_running(qtbot, bridge, stub_resolve, monkeypatch, logs):
     stub_resolve["targets"] = [_t("Fee")]
     gate = threading.Event()
-    monkeypatch.setattr(runner, "run", lambda *a, **k: gate.wait(5) and Summary(0, 0, 0, 0, False))
+    monkeypatch.setattr(jobs, "run", lambda *a, **k: gate.wait(5) and Summary(0, 0, 0, 0, False))
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         assert _start(bridge) is True
         assert _start(bridge) is False

@@ -12,8 +12,8 @@ from pathlib import Path
 import pyodbc
 import pytest
 
-from sqltool import db
-from sqltool.config import Server
+from sqltool import catalog
+from sqltool.model import Server
 
 pyodbc.pooling = False  # 再作成前に接続が残らないようにする
 
@@ -70,7 +70,7 @@ def _factory(server, request):
     conns = []
 
     def make(database: str):
-        c = db.connect(server, database)
+        c = catalog.connect(server, database)
         conns.append(c)
         return c
 

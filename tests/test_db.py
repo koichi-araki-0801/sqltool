@@ -1,22 +1,22 @@
 import pytest
 
-from sqltool import db
-from sqltool.config import Server
+from sqltool import catalog
+from sqltool.model import Server
 
 
 def test_pick_driver_order():
-    assert db.pick_driver(["SQL Server", "ODBC Driver 17 for SQL Server"]) == "ODBC Driver 17 for SQL Server"
-    assert db.pick_driver(["SQL Server", "ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"]) == "ODBC Driver 18 for SQL Server"
-    assert db.pick_driver(["SQL Server"]) == "SQL Server"
+    assert catalog.pick_driver(["SQL Server", "ODBC Driver 17 for SQL Server"]) == "ODBC Driver 17 for SQL Server"
+    assert catalog.pick_driver(["SQL Server", "ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"]) == "ODBC Driver 18 for SQL Server"
+    assert catalog.pick_driver(["SQL Server"]) == "SQL Server"
 
 
 def test_pick_driver_none():
     with pytest.raises(RuntimeError, match="ODBC ドライバーが見つかりません"):
-        db.pick_driver(["Other"])
+        catalog.pick_driver(["Other"])
 
 
 def test_conn_str_driver18_trust():
-    s = db.conn_str(Server("srv", trust_server_certificate=True), "D", "ODBC Driver 18 for SQL Server")
+    s = catalog.conn_str(Server("srv", trust_server_certificate=True), "D", "ODBC Driver 18 for SQL Server")
     assert "Trusted_Connection=yes" in s
     assert "Encrypt=yes" in s
     assert "TrustServerCertificate=yes" in s
@@ -24,13 +24,13 @@ def test_conn_str_driver18_trust():
 
 
 def test_conn_str_driver17_plain():
-    s = db.conn_str(Server("srv", trust_server_certificate=True), "D", "ODBC Driver 17 for SQL Server")
+    s = catalog.conn_str(Server("srv", trust_server_certificate=True), "D", "ODBC Driver 17 for SQL Server")
     assert "Trusted_Connection=yes" in s
     assert "Encrypt" not in s and "TrustServerCertificate" not in s
 
 
 def test_conn_str_escapes_values():
-    s = db.conn_str(Server("x;Trusted_Connection=no;UID=sa"), "a}b", "ODBC Driver 17 for SQL Server")
+    s = catalog.conn_str(Server("x;Trusted_Connection=no;UID=sa"), "a}b", "ODBC Driver 17 for SQL Server")
     assert "SERVER={x;Trusted_Connection=no;UID=sa};" in s
     assert "DATABASE={a}}b};" in s
     assert s.count("Trusted_Connection=yes") == 1
@@ -39,7 +39,7 @@ def test_conn_str_escapes_values():
 @pytest.mark.db
 def test_connect_both_instances(src_server, dst_server):
     for server in (src_server, dst_server):
-        conn = db.connect(server, "SqltoolA")
+        conn = catalog.connect(server, "SqltoolA")
         try:
             assert conn.autocommit is False
             assert conn.cursor().execute("SELECT DB_NAME()").fetchone()[0] == "SqltoolA"
@@ -60,8 +60,8 @@ def test_seed_counts(src_conn, dst_conn):
 
 def test_connect_passes_autocommit(monkeypatch):
     seen = []
-    monkeypatch.setattr(db.pyodbc, "drivers", lambda: ["SQL Server"])
-    monkeypatch.setattr(db.pyodbc, "connect", lambda s, autocommit: seen.append(autocommit) or object())
-    db.connect(Server("x"), "D")
-    db.connect(Server("x"), "D", autocommit=True)
+    monkeypatch.setattr(catalog.pyodbc, "drivers", lambda: ["SQL Server"])
+    monkeypatch.setattr(catalog.pyodbc, "connect", lambda s, autocommit: seen.append(autocommit) or object())
+    catalog.connect(Server("x"), "D")
+    catalog.connect(Server("x"), "D", autocommit=True)
     assert seen == [False, True]

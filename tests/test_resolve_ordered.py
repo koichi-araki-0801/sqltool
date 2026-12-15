@@ -3,10 +3,9 @@ from pathlib import Path
 
 import pyodbc
 
-from sqltool import catalog, jobs, runner
-from sqltool.config import Server
+from sqltool import catalog, jobs
+from sqltool.model import Server, parse_name
 from sqltool.catalog import Target
-from sqltool.names import parse_name
 
 
 def _target(name: str, oid: int) -> Target:
@@ -46,8 +45,8 @@ def test_without_order_never_reads_dependencies(monkeypatch):
     assert [t.object_id for t in ordered] == [2, 1] and errors == 0 and logs == []
 
 
-def _ops(apply: bool) -> runner.Ops:
-    return runner.Ops(extract=True, apply=apply, swap=False, delete=False, dry_run=True)
+def _ops(apply: bool) -> jobs.Ops:
+    return jobs.Ops(extract=True, apply=apply, swap=False, delete=False, dry_run=True)
 
 
 def test_start_reads_dependencies_only_with_apply(monkeypatch):
