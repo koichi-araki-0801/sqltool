@@ -7,9 +7,9 @@ from sqltool.model import ObjName, Server, TargetRow
 from sqltool.jobs import Ops, Step
 
 
-def _t(kind="表", name="T", rows=1, identity=False, trigger=False):
+def _t(kind="表", name="T", rows=1, identity=False, trigger=False, dst_kind=None):
     n = ObjName("D", "dbo", name)
-    return catalog.Target(n, n, kind, 1, rows if kind == "表" else None, identity, trigger, ["a"])
+    return catalog.Target(n, n, kind, 1, rows if kind == "表" else None, identity, trigger, ["a"], dst_kind)
 
 
 def _ops(**kw):
@@ -19,11 +19,50 @@ def _ops(**kw):
 
 
 def test_plan_order_and_non_table_swap_warning():
-    tbl, view = _t(name="A"), _t("ビュー", "V")
-    steps, warns = jobs.plan_steps([tbl, view], _ops(), Server("dst"))
+    tbl, view, proc = _t(name="A"), _t("ビュー", "V", dst_kind="ビュー"), _t("プロシージャ", "P")
+    steps, warns = jobs.plan_steps([tbl, view, proc], _ops(), Server("dst"))
     assert [(s.op, s.target.src.name) for s in steps] == [
-        ("抽出", "A"), ("反映", "A"), ("入替", "A"), ("抽出", "V"), ("反映", "V")]
-    assert warns == [("WARN", "D.dbo.V：ビューのため入替を飛ばします")]
+        ("抽出", "A"), ("反映", "A"), ("入替", "A"), ("抽出", "V"), ("反映", "V"), ("入替", "V"),
+        ("抽出", "P"), ("反映", "P")]
+    assert warns == [("WARN", "D.dbo.P：プロシージャのため入替を飛ばします")]
+
+
+def test_plan_view_to_table_skips_apply():
+    v = _t("ビュー", "V", dst_kind="表")
+    steps, warns = jobs.plan_steps([v], _ops(), Server("dst"))
+    assert [(s.op, s.target.src.name) for s in steps] == [("抽出", "V"), ("入替", "V")]
+    assert warns == [("WARN", "D.dbo.V：移行先が表のため反映を飛ばします")]
+    # 入替を選ばないときは今のまま反映を流す（反映が「別の種類のオブジェクト」の ERROR を出す）
+    steps, warns = jobs.plan_steps([v], _ops(swap=False), Server("dst"))
+    assert [(s.op, s.target.src.name) for s in steps] == [("抽出", "V"), ("反映", "V")]
+    assert warns == []
+
+
+def test_plan_prod_dry_run_view_checks_only():
+    a, b = _t("ビュー", "A", dst_kind="ビュー"), _t("ビュー", "B", dst_kind=None)
+    steps, warns = jobs.plan_steps([a, b], _ops(extract=False, apply=False, dry_run=True),
+                                     Server("prod", production=True))
+    assert [(s.op, s.target.src.name) for s in steps] == [("確認", "A"), ("確認", "B")]
+    assert warns == [
+        ("WARN", "D.dbo.A：本番では移行先がビューの入替は dry-run で流しません（裏の表のトリガーを確かめられないため）"),
+        ("WARN", "D.dbo.B：本番では移行先がビューの入替は dry-run で流しません（裏の表のトリガーを確かめられないため）")]
+
+
+def test_plan_prod_dry_run_view_to_table_uses_table_flags():
+    plain = _t("ビュー", "A", dst_kind="表")
+    trig = _t("ビュー", "B", dst_kind="表", trigger=True)
+    steps, warns = jobs.plan_steps([plain, trig], _ops(extract=False, apply=False, dry_run=True),
+                                     Server("prod", production=True))
+    assert [(s.op, s.target.src.name) for s in steps] == [("入替", "A"), ("確認", "B")]
+    assert len(warns) == 1 and "本番では IDENTITY・トリガーのある表の入替は dry-run で流しません" in warns[0][1]
+
+
+def test_plan_prefix_views_now_swap():
+    # 移行先に無いビュー（dst_kind=None）も入替の手順にする（無いことは入替のところで ERROR にする）
+    v1, v2, tbl = _t("ビュー", "v_1"), _t("ビュー", "v_2"), _t(name="T")
+    steps, warns = jobs.plan_steps([v1, v2, tbl], _ops(extract=False, apply=False), Server("dev"))
+    assert [(s.op, s.target.src.name) for s in steps] == [("入替", "v_1"), ("入替", "v_2"), ("入替", "T")]
+    assert warns == []
 
 
 def test_plan_prod_dry_run_skips_identity_and_trigger():

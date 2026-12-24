@@ -49,16 +49,25 @@ def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
     steps: list[Step] = []
     warns: list[tuple[str, str]] = []
     for t in targets:
+        is_view = t.kind == "ビュー"
         if ops.extract:
             steps.append(Step("抽出", t))
         if ops.apply:
-            steps.append(Step("反映", t))
+            if ops.swap and is_view and t.dst_kind == "表":
+                # 表と同じ名前でビューを作ろうとして失敗し、入替まで飛ばされるのを防ぐ
+                warns.append(("WARN", f"{t.src.display()}：移行先が表のため反映を飛ばします"))
+            else:
+                steps.append(Step("反映", t))
         if not ops.swap:
             continue
-        if t.kind != "表":
+        if t.kind not in ("表", "ビュー"):
             warns.append(("WARN", f"{t.src.display()}：{t.kind}のため入替を飛ばします"))
         elif src is not None and _same_server(src, dst) and t.src == t.dst:
             warns.append(("WARN", f"{t.dst.display()}：移行元と移行先が同じ表です"))
+        elif is_view and t.dst_kind != "表" and ops.dry_run and dst.production:
+            warns.append(("WARN", f"{t.dst.display()}：本番では移行先がビューの入替は dry-run で流しません"
+                                  "（裏の表のトリガーを確かめられないため）"))
+            steps.append(Step("確認", t))
         elif ops.dry_run and dst.production and (t.has_identity or t.has_trigger):
             warns.append(("WARN", f"{t.dst.display()}：本番では IDENTITY・トリガーのある表の入替は dry-run で流しません"
                                   "（IDENTITY の現在値が戻らず、トリガーの外への処理も消えないため）"))
@@ -235,6 +244,25 @@ def resolve_ordered(conns: Conns, rows: list[TargetRow], log: Log, order: bool) 
     return ordered, len(errors)
 
 
+def attach_dst_info(conns: Conns, targets: list[Target], log: Log) -> None:
+    """ビューの対象に、移行先の種類と IDENTITY・トリガーの印を持たせる（入替の手順を決めるため）。
+    移行先が無い・読めないときは、トリガーを確かめられないものとして has_trigger を立てる。"""
+    for t in targets:
+        if t.kind != "ビュー":
+            continue
+        try:
+            kind, ident, trig = catalog.dst_info(conns.get("dst", t.dst.db), t.dst)
+        except Exception as e:  # noqa: BLE001 - 接続の失敗も含め、その対象だけ WARN にして続ける
+            log("WARN", f"{t.dst.display()}：移行先を読めません：{catalog._driver_message(e)}")
+            t.dst_kind, t.has_trigger = None, True
+            continue
+        t.dst_kind = kind
+        if kind is None:
+            t.has_trigger = True
+        else:
+            t.has_identity, t.has_trigger = ident, trig
+
+
 def dst_columns(conn, t: Target) -> list[str]:
     cur = conn.cursor()
     cur.execute("SELECT name FROM sys.columns WHERE object_id = OBJECT_ID(?) ORDER BY column_id", t.dst.three_part())
@@ -340,6 +368,8 @@ def start(connect, src: Server, dst: Server, raw_rows: list, ops: Ops, out_dir: 
     conns = Conns(connect, src, dst)
     try:
         targets, unresolved = resolve_ordered(conns, rows, log, order=ops.apply)
+        if ops.swap:
+            attach_dst_info(conns, targets, log)
     finally:
         conns.close()
     if not targets:

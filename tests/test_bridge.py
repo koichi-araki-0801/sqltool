@@ -62,10 +62,18 @@ def logs(bridge):
 @pytest.fixture
 def stub_resolve(monkeypatch):
     """resolve が返す対象を差し替える。依存は無し。"""
-    box = {"targets": [], "errors": []}
+    box = {"targets": [], "errors": [], "dst_info": {}, "counts": {}}
     monkeypatch.setattr(catalog, "resolve", lambda conn_for, rows: (
         [conn_for(t.src.db) and t for t in box["targets"]], list(box["errors"])))
     monkeypatch.setattr(catalog, "load_dependencies", lambda conn, ids: {})
+
+    def dst_info(conn, name):
+        got = box["dst_info"].get(name.name, (None, False, False))
+        if isinstance(got, Exception):
+            raise got
+        return got
+    monkeypatch.setattr(catalog, "dst_info", dst_info)
+    monkeypatch.setattr(catalog, "count_rows", lambda conn, name: box["counts"].get(name.name, 0))
     return box
 
 
@@ -313,6 +321,36 @@ def test_bridge_start_passes_src_to_plan(qtbot, bridge, stub_resolve, monkeypatc
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         _start(bridge)
     assert seen["src"].server == "SRC"
+
+
+def test_bridge_start_reads_dst_info_for_views(qtbot, bridge, stub_resolve, monkeypatch, logs):
+    stub_resolve["targets"] = [_t("v_X", "ビュー"), _t("Fee")]
+    stub_resolve["dst_info"] = {"v_X": ("表", False, False), "Fee": ("表", True, False)}
+    seen = {}
+    real = jobs.plan_steps
+    monkeypatch.setattr(jobs, "plan_steps", lambda targets, *a, **k: seen.update(
+        {t.src.name: (t.dst_kind, t.has_identity) for t in targets}) or real(targets, *a, **k))
+    monkeypatch.setattr(jobs, "run", lambda *a, **k: Summary(0, 0, 0, 0, False))
+    ops = {"extract": False, "apply": True, "swap": True, "delete": False, "dryRun": True}
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        assert _start(bridge, ops=ops) is True
+    assert seen == {"v_X": ("表", False), "Fee": (None, False)}  # 表の行は読まない
+    assert ("WARN", "D.dbo.v_X：移行先が表のため反映を飛ばします") in logs
+
+
+def test_bridge_start_keeps_going_when_dst_info_fails(qtbot, bridge, stub_resolve, monkeypatch, logs):
+    import pyodbc
+    v = _t("v_X", "ビュー")
+    stub_resolve["targets"] = [v]
+    stub_resolve["dst_info"] = {"v_X": pyodbc.Error("42000", "[42000] 読めません")}
+    ran = []
+    monkeypatch.setattr(jobs, "run", lambda *a, **k: ran.append(1) or Summary(0, 0, 0, 0, False))
+    ops = {"extract": False, "apply": False, "swap": True, "delete": False, "dryRun": True}
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        assert _start(bridge, ops=ops) is True
+    assert ran == [1]
+    assert ("WARN", "D.dbo.v_X：移行先を読めません：[42000] 読めません") in logs
+    assert v.dst_kind is None and v.has_trigger is True
 
 
 def test_bridge_rejects_second_job_while_running(qtbot, bridge, stub_resolve, monkeypatch, logs):
