@@ -58,7 +58,7 @@ def test_start_reads_dependencies_only_with_apply(monkeypatch):
     monkeypatch.setattr(jobs, "resolve_ordered", fake_resolve)
     rows = [["D.dbo.Fee", "", False]]
     for apply in (False, True):
-        jobs.start(lambda *a: None, Server("S"), Server("T"), rows, _ops(apply), Path("."), 0, False,
+        jobs.start(lambda *a: None, Server("S"), Server("T"), rows, _ops(apply), Path("."),
                    lambda k, m: None, lambda *a: None, lambda: False)
     assert seen == [False, True]
 
@@ -70,7 +70,7 @@ def test_preview_does_not_read_dependencies(monkeypatch):
         seen.append(order)
         return [], 0
     monkeypatch.setattr(jobs, "resolve_ordered", fake_resolve)
-    jobs.preview(lambda *a: None, Server("S"), Server("T"), [["D.dbo.Fee", "", False]], 0, lambda k, m: None)
+    jobs.preview(lambda *a: None, Server("S"), Server("T"), [["D.dbo.Fee", "", False]], lambda k, m: None)
     assert seen == [False]
 
 

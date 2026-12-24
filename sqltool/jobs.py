@@ -70,10 +70,6 @@ def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
     return steps, warns
 
 
-def large_tables(targets: list[Target], limit: int) -> list[Target]:
-    return [t for t in targets if t.kind == "表" and (t.rows or 0) > limit]
-
-
 def _run_folder(out_dir: Path) -> Path:
     base = f"{datetime.now():%Y%m%d_%H%M%S}"
     folder, n = Path(out_dir) / base, 1
@@ -168,10 +164,6 @@ def run(cfg_src: Server, cfg_dst: Server, steps: list[Step], ops: Ops, out_dir: 
 Log = Callable[[str, str], None]
 CYCLE_WARN = "依存の順番を決められないため、入力の順で流します"
 NO_TARGETS = "対象がありません"
-
-
-def _quiet(kind: str, msg: str) -> None:
-    pass
 
 
 def parse_rows(raw: list, log: Log) -> tuple[list[TargetRow], int]:
@@ -279,12 +271,11 @@ def _base_item(src: Server, dst: Server, t: Target) -> dict:
     return {"src": f"{src.server} : {t.src.display()}", "dst": f"{dst.server} : {t.dst.display()}",
             "kind": t.kind, "rows": t.rows if is_table and t.rows is not None else -1,
             "diff": "", "columnsDiffer": False, "tableDiffers": False, "identity": is_table and t.has_identity,
-            "large": False, "missingPrincipals": [], "error": ""}
+            "missingPrincipals": [], "error": ""}
 
 
-def _item(conns: Conns, src: Server, dst: Server, t: Target, limit: int) -> tuple[dict, list[str]]:
+def _item(conns: Conns, src: Server, dst: Server, t: Target) -> tuple[dict, list[str]]:
     item = _base_item(src, dst, t)
-    item["large"] = bool(large_tables([t], limit))
     sconn = conns.get("src", t.src.db)
     src_text = catalog.script_for(sconn, t)
     dconn = conns.get("dst", t.dst.db)
@@ -300,7 +291,7 @@ def _item(conns: Conns, src: Server, dst: Server, t: Target, limit: int) -> tupl
     return item, _diff(src_text, dst_text, item["diff"])
 
 
-def preview(connect, src: Server, dst: Server, raw_rows: list, limit: int, log: Log) -> PreviewResult:
+def preview(connect, src: Server, dst: Server, raw_rows: list, log: Log) -> PreviewResult:
     rows, _ = parse_rows(raw_rows, log)
     if not rows:
         return PreviewResult(False, NO_TARGETS)
@@ -312,7 +303,7 @@ def preview(connect, src: Server, dst: Server, raw_rows: list, limit: int, log: 
         res = PreviewResult(True)
         for t in targets:
             try:
-                item, lines = _item(conns, src, dst, t, limit)
+                item, lines = _item(conns, src, dst, t)
             except Exception as e:  # noqa: BLE001 - そのオブジェクトだけ誤りにして続ける
                 item = dict(_base_item(src, dst, t), error=str(e))
                 lines = []
@@ -328,7 +319,6 @@ def preview(connect, src: Server, dst: Server, raw_rows: list, limit: int, log: 
 @dataclass
 class StartResult:
     summary: Summary | None = None
-    large: tuple[int, int] | None = None  # (表の数, 上限)。実行の前に確かめ直す
 
 
 def _op_names(ops: Ops) -> str:
@@ -342,27 +332,21 @@ def _op_names(ops: Ops) -> str:
     return " → ".join(names)
 
 
-def start(connect, src: Server, dst: Server, raw_rows: list, ops: Ops, out_dir: Path, limit: int,
-          confirm_large: bool, log: Log, progress, cancel) -> StartResult:
-    # 大きい表の確かめ直し（confirm_large）は 2 回目なので、名前の誤りや計画の WARN は 1 回目に出してある
-    early = _quiet if confirm_large else log
-    rows, rejected = parse_rows(raw_rows, early)
+def start(connect, src: Server, dst: Server, raw_rows: list, ops: Ops, out_dir: Path,
+          log: Log, progress, cancel) -> StartResult:
+    rows, rejected = parse_rows(raw_rows, log)
     if not rows:
         return StartResult()
     conns = Conns(connect, src, dst)
     try:
-        targets, unresolved = resolve_ordered(conns, rows, early, order=ops.apply)
+        targets, unresolved = resolve_ordered(conns, rows, log, order=ops.apply)
     finally:
         conns.close()
     if not targets:
         return StartResult()
     steps, warns = plan_steps(targets, ops, dst, src=src)
     for kind, msg in warns:
-        early(kind, msg)
-    if not confirm_large:
-        big = large_tables([s.target for s in steps if s.op == "入替"], limit)
-        if big:
-            return StartResult(large=(len(big), limit))
+        log(kind, msg)
     log("INFO", f"実行：{_op_names(ops)}{'（dry-run）' if ops.dry_run else ''}"
                 f"　移行元 {src.server} → 移行先 {dst.server}")
     return StartResult(summary=run(src, dst, steps, ops, out_dir, log, progress, cancel,

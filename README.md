@@ -21,14 +21,12 @@ SQL Server のオブジェクト（表・ビュー・プロシージャなど）
   "targets": [
     { "server": "SRV-UAT01" },
     { "server": "SRV-PRD01", "production": true }
-  ],
-  "large_table_rows": 1000000
+  ]
 }
 ```
 
 - `production`：`true` にしたサーバーは本番として扱い、実行の前に確認が出ます。
 - `trust_server_certificate`：`true` にすると、サーバーの証明書を検証せずに接続します（ODBC Driver 18 で証明書の問題が出るときだけ）。
-- `large_table_rows`：この行数を超える表は、大きな表として扱います（既定は 1000000）。
 
 ## 端末に要るもの
 

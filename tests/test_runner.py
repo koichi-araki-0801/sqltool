@@ -51,12 +51,6 @@ def test_plan_nonprod_identity_warning():
     assert warns == [("WARN", "D.dbo.T：dry-run でも IDENTITY の現在値は進みます")]
 
 
-def test_large_tables():
-    small, edge, big = _t(name="S", rows=10), _t(name="E", rows=1_000_000), _t(name="B", rows=1_000_001)
-    view = _t("ビュー", "V")
-    assert jobs.large_tables([small, edge, big, view], 1_000_000) == [big]
-
-
 def _targets(src_conn_for, names):
     rows = [TargetRow(f"SqltoolA.dbo.{n}", "", False) for n in names]
     ts, errs = catalog.resolve(src_conn_for, rows)

@@ -197,7 +197,7 @@ QtObject {
         // （backend: backend と書くと束縛のループになり null になる）
         required property QtObject backend
         // backend.previewReady の items：
-        // [{src, dst, kind, rows, diff, columnsDiffer, tableDiffers, identity, large, missingPrincipals, error}]
+        // [{src, dst, kind, rows, diff, columnsDiffer, tableDiffers, identity, missingPrincipals, error}]
         property var items: []
         property int selected: -1
         function select(i) { selected = i }
@@ -297,7 +297,7 @@ QtObject {
                             id: row
                             required property var modelData
                             required property int index
-                            // 注意の印（エラー・列が違う・表の定義が違う・IDENTITY・大きい表・移行先に無い権限の相手）。
+                            // 注意の印（エラー・列が違う・表の定義が違う・IDENTITY・移行先に無い権限の相手）。
                             // あるときだけ 2 段目に出す
                             readonly property var notes: {
                                 var n = []
@@ -306,7 +306,6 @@ QtObject {
                                 if (m.columnsDiffer) n.push({ t: "列が違う", v: "warning" })
                                 if (m.tableDiffers) n.push({ t: "表の定義が違う（反映しません）", v: "warning" })
                                 if (m.identity) n.push({ t: "IDENTITY あり", v: "outline" })
-                                if (m.large) n.push({ t: "大きい表", v: "warning" })
                                 if (m.missingPrincipals && m.missingPrincipals.length > 0)
                                     n.push({ t: "移行先に無い権限の相手 " + m.missingPrincipals.length + " 件", v: "outline" })
                                 return n
@@ -342,7 +341,7 @@ QtObject {
                                         }
                                     }
                                 }
-                                // 注意の印（列が違う・大きい表・移行先に無い権限の相手・エラー）。あるときだけ 2 段目に出す
+                                // 注意の印（列が違う・移行先に無い権限の相手・エラー）。あるときだけ 2 段目に出す
                                 RowLayout {
                                     visible: row.notes.length > 0
                                     Layout.fillWidth: true

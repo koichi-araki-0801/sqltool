@@ -174,7 +174,6 @@ class Server:
 class AppConfig:
     sources: list[Server] = field(default_factory=list)
     targets: list[Server] = field(default_factory=list)
-    large_table_rows: int = 1000000
 
 
 def _bool(d: dict, key: str, where: str, path: Path) -> bool:
@@ -214,13 +213,9 @@ def load_config(path: Path) -> AppConfig:
         raise ConfigError(f"{path.name} の JSON が正しくありません: {e}") from e
     if not isinstance(data, dict):
         raise ConfigError(f"{path.name} の形が正しくありません（最上位はオブジェクト）")
-    rows = data.get("large_table_rows", 1000000)
-    if isinstance(rows, bool) or not isinstance(rows, int) or rows <= 0:
-        raise ConfigError(f"{path.name} の large_table_rows は正の整数で書いてください")
     return AppConfig(
         sources=_servers(data, "sources", path),
         targets=_servers(data, "targets", path),
-        large_table_rows=rows,
     )
 
 

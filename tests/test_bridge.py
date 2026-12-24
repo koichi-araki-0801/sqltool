@@ -34,7 +34,6 @@ def cfg(tmp_path):
     p.write_text(json.dumps({
         "sources": [{"server": "SRC"}],
         "targets": [{"server": "DST"}, {"server": "PRD", "production": True}],
-        "large_table_rows": 100,
     }), encoding="utf-8")
     return p
 
@@ -109,7 +108,7 @@ def test_bridge_preview_uses_catalog(qtbot, bridge, stub_resolve, stub_scripts, 
     ]
     first = res["items"][0]
     assert first["src"] == "SRC : D.dbo.Fee"
-    assert first["columnsDiffer"] is False and first["large"] is False
+    assert first["columnsDiffer"] is False
     assert first["missingPrincipals"] == [] and first["error"] == ""
     assert first["tableDiffers"] is True and first["identity"] is False
     assert res["items"][1]["tableDiffers"] is False  # 表でなければ立てない
@@ -143,8 +142,8 @@ def test_bridge_preview_reports_missing_principals_and_columns(qtbot, bridge, st
     stub_scripts["missing"] = ["role_read"]
     res = _preview(qtbot, bridge, [["D.dbo.Fee", "", True]])
     fee, view = res["items"]
-    assert fee["columnsDiffer"] is True and fee["large"] is True and fee["missingPrincipals"] == []
-    assert view["columnsDiffer"] is False and view["large"] is False
+    assert fee["columnsDiffer"] is True and fee["missingPrincipals"] == []
+    assert view["columnsDiffer"] is False
     assert view["missingPrincipals"] == ["role_read"]
 
 
@@ -195,10 +194,10 @@ def test_bridge_preview_does_not_read_dependencies(qtbot, bridge, stub_resolve, 
     assert not [m for k, m in logs if k == "WARN"]
 
 
-def _start(bridge, rows=None, ops=None, confirm=False, dst=0, out=""):
+def _start(bridge, rows=None, ops=None, dst=0, out=""):
     rows = rows or [["D.dbo.Fee", "", False]]
     ops = ops or {"extract": True, "apply": False, "swap": False, "delete": False, "dryRun": True}
-    return bridge.start(0, dst, rows, ops, out, confirm)
+    return bridge.start(0, dst, rows, ops, out)
 
 
 def test_bridge_start_emits_progress_and_finished(qtbot, bridge, stub_resolve, monkeypatch, tmp_path, logs):
@@ -282,21 +281,16 @@ def test_bridge_open_log_folder_uses_current_folder(bridge, tmp_path, monkeypatc
     assert (tmp_path / "fallback").is_dir()
 
 
-def test_bridge_start_asks_before_large_tables(qtbot, bridge, stub_resolve, monkeypatch, logs):
-    stub_resolve["targets"] = [_t("Big", rows=101), _t("Small", rows=100), _t("v_X", "ビュー")]
+def test_bridge_start_runs_large_tables_without_asking(qtbot, bridge, stub_resolve, monkeypatch):
+    # 大きい表の確かめ直しは廃止した。行数が多くても、そのまま流す
+    stub_resolve["targets"] = [_t("Big", rows=10**9)]
     ran = []
-    monkeypatch.setattr(jobs, "run", lambda *a, **k: ran.append(1) or Summary(0, 0, 0, 0, False))
+    monkeypatch.setattr(jobs, "run", lambda *a, **k: ran.append(1) or Summary(1, 0, 0, 1, False))
     ops = {"extract": False, "apply": False, "swap": True, "delete": False, "dryRun": False}
-    with qtbot.waitSignal(bridge.needsLargeConfirm, timeout=5000) as blocker:
-        assert _start(bridge, ops=ops) is True
-    assert blocker.args == [1, 100]
-    qtbot.waitUntil(lambda: not bridge.running)
-    assert ran == []
-    assert ("WARN", "D.dbo.v_X：ビューのため入替を飛ばします") in logs  # plan_steps の WARN も出す
     with qtbot.waitSignal(bridge.finished, timeout=5000):
-        assert _start(bridge, ops=ops, confirm=True) is True
+        assert _start(bridge, ops=ops) is True
     assert ran == [1]
-    assert logs.count(("WARN", "D.dbo.v_X：ビューのため入替を飛ばします")) == 1  # 確かめ直しでは重ねて出さない
+    assert not hasattr(bridge, "needsLargeConfirm")
 
 
 def test_bridge_start_passes_unresolved_rows(qtbot, bridge, stub_resolve, monkeypatch, logs):
@@ -319,13 +313,6 @@ def test_bridge_start_passes_src_to_plan(qtbot, bridge, stub_resolve, monkeypatc
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         _start(bridge)
     assert seen["src"].server == "SRC"
-
-
-def test_bridge_large_tables_only_matter_for_swap(qtbot, bridge, stub_resolve, monkeypatch):
-    stub_resolve["targets"] = [_t("Big", rows=101)]
-    monkeypatch.setattr(jobs, "run", lambda *a, **k: Summary(1, 0, 0, 1, False))
-    with qtbot.waitSignal(bridge.finished, timeout=5000):
-        assert _start(bridge) is True
 
 
 def test_bridge_rejects_second_job_while_running(qtbot, bridge, stub_resolve, monkeypatch, logs):
@@ -354,7 +341,7 @@ def test_bridge_config_error_disables(tmp_path):
     assert b.sources == [] and b.targets == []
     got = []
     b.log.connect(lambda k, m: got.append((k, m)))
-    assert b.start(0, 0, [["D.dbo.T", "", False]], {"extract": True}, "", False) is False
+    assert b.start(0, 0, [["D.dbo.T", "", False]], {"extract": True}, "") is False
     assert b.preview(0, 0, [["D.dbo.T", "", False]]) is False
     assert got and got[-1] == ("ERROR", b.configError)
 
@@ -416,7 +403,7 @@ def test_bridge_start_dry_run_against_localdb(qtbot, src_server, dst_server, tmp
     b = Bridge(p, tmp_path / "logs", tmp_path / "out")
     ops = {"extract": True, "apply": True, "swap": False, "delete": False, "dryRun": True}
     with qtbot.waitSignal(b.finished, timeout=60000) as blocker:
-        assert b.start(0, 0, [["SqltoolA.dbo.v_Fee", "", False]], ops, "", False) is True
+        assert b.start(0, 0, [["SqltoolA.dbo.v_Fee", "", False]], ops, "") is True
     ok, error, skip, total, cancelled = blocker.args
     assert (error, total, cancelled) == (0, 2, False) and ok + skip == 2
     assert list((tmp_path / "out").glob("*/extract/SqltoolA.dbo.v_Fee.sql"))

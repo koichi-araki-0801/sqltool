@@ -13,7 +13,6 @@ def test_load_defaults(tmp_path):
     assert c.sources[0].server == "A"
     assert c.sources[0].production is False
     assert c.sources[0].trust_server_certificate is False
-    assert c.large_table_rows == 1000000
 
 def test_load_production_flag(tmp_path):
     p = _write(tmp_path, json.dumps({
@@ -21,13 +20,16 @@ def test_load_production_flag(tmp_path):
         "targets": [{"server": "SRV-UAT01"}, {"server": "SRV-PRD01", "production": True}]}))
     assert load_config(p).targets[1].production is True
 
-def test_trust_and_rows(tmp_path):
+def test_trust_server_certificate(tmp_path):
     p = _write(tmp_path, json.dumps({
-        "sources": [{"server": "A", "trust_server_certificate": True}],
-        "targets": [], "large_table_rows": 5}))
+        "sources": [{"server": "A", "trust_server_certificate": True}], "targets": []}))
+    assert load_config(p).sources[0].trust_server_certificate is True
+
+def test_config_ignores_legacy_large_table_rows(tmp_path):
+    # 大きい表の機能は廃止した。古い appconfig.json に残っていても誤りにしない
+    p = _write(tmp_path, json.dumps({"sources": [], "targets": [], "large_table_rows": 5}))
     c = load_config(p)
-    assert c.sources[0].trust_server_certificate is True
-    assert c.large_table_rows == 5
+    assert not hasattr(c, "large_table_rows")
 
 def test_missing_server_is_error(tmp_path):
     with pytest.raises(ConfigError, match="server"):
@@ -42,10 +44,6 @@ def test_missing_file_is_error(tmp_path):
         load_config(tmp_path / "appconfig.json")
 
 @pytest.mark.parametrize("data, field", [
-    ({"sources": [], "targets": [], "large_table_rows": "100"}, "large_table_rows"),
-    ({"sources": [], "targets": [], "large_table_rows": None}, "large_table_rows"),
-    ({"sources": [], "targets": [], "large_table_rows": True}, "large_table_rows"),
-    ({"sources": [], "targets": [], "large_table_rows": 0}, "large_table_rows"),
     ({"sources": {"server": "A"}}, "sources"),
     ({"sources": None}, "sources"),
     ({"targets": ["A"]}, "targets"),

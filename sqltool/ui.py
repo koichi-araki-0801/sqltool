@@ -21,8 +21,8 @@ from sqltool.model import AppConfig, ConfigError, LogFile
 
 # ---- bridge ----------------------------------------------------------------
 # QML から見える backend。設定・Excel・ログ・クリップボードと、仕事（jobs）の起動を受け持つ。
-# 仕事は別のスレッドで流し、画面のスレッドを止めない。合図（log・progress・finished・previewReady・
-# needsLargeConfirm）は、いったん内側の合図で画面のスレッドに送ってから出す（queued）。
+# 仕事は別のスレッドで流し、画面のスレッドを止めない。合図（log・progress・finished・previewReady）は、
+# いったん内側の合図で画面のスレッドに送ってから出す（queued）。
 
 BUSY = "処理中です"
 
@@ -32,7 +32,6 @@ class Bridge(QObject):
     progress = Signal(int, int, str)
     finished = Signal(int, int, int, int, bool)
     previewReady = Signal("QVariantMap")
-    needsLargeConfirm = Signal(int, int)
     runningChanged = Signal()
 
     # 別のスレッドから画面のスレッドへ渡す内側の合図
@@ -186,16 +185,15 @@ class Bridge(QObject):
             return False
         src, dst = servers
         raw = list(rows or [])
-        limit = self._cfg.large_table_rows
-        self._spawn("preview", lambda: jobs.preview(self._connect, src, dst, raw, limit, self._log_from_worker))
+        self._spawn("preview", lambda: jobs.preview(self._connect, src, dst, raw, self._log_from_worker))
         return True
 
     @Slot(int, result="QVariantList")
     def diffLines(self, index: int) -> list:
         return list(self._diffs[index]) if 0 <= index < len(self._diffs) else []
 
-    @Slot(int, int, "QVariantList", "QVariantMap", str, bool, result=bool)
-    def start(self, src_index: int, dst_index: int, rows, ops, out_dir: str, confirm_large: bool) -> bool:
+    @Slot(int, int, "QVariantList", "QVariantMap", str, result=bool)
+    def start(self, src_index: int, dst_index: int, rows, ops, out_dir: str) -> bool:
         servers = self._servers(src_index, dst_index)
         if servers is None:
             return False
@@ -205,10 +203,8 @@ class Bridge(QObject):
                 delete=bool(ops.get("delete")), dry_run=bool(ops.get("dryRun", True)))
         out = Path(out_dir.strip()) if out_dir and out_dir.strip() else self._default_out
         raw = list(rows or [])
-        limit = self._cfg.large_table_rows
         self._cancel = cancel = threading.Event()
-        self._spawn("start", lambda: jobs.start(self._connect, src, dst, raw, o, out, limit, bool(confirm_large),
-                                                self._log_from_worker,
+        self._spawn("start", lambda: jobs.start(self._connect, src, dst, raw, o, out, self._log_from_worker,
                                                 lambda *a: self._emit_safely(self._progressQ, *a), cancel))
         return True
 
@@ -234,9 +230,7 @@ class Bridge(QObject):
             self.previewReady.emit(res.to_qml())
             return
         if isinstance(result, jobs.StartResult):
-            if result.large:
-                self.needsLargeConfirm.emit(*result.large)
-            elif result.summary:
+            if result.summary:
                 s = result.summary
                 self.finished.emit(s.ok, s.error, s.skip, s.total, s.cancelled)
 
