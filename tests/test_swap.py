@@ -1,9 +1,10 @@
 import threading
 from pathlib import Path
 
+import pyodbc
 import pytest
 
-from sqltool import catalog, transfer
+from sqltool import catalog, model, transfer
 from sqltool.model import ObjName, TargetRow
 
 
@@ -42,8 +43,10 @@ def _temps(conn):
 
 @pytest.fixture
 def run(src_server, dst_server, src_conn, dst_conn, tmp_path):
-    def go(name, delete=True, dry_run=False, cancel=None):
+    def go(name, delete=True, dry_run=False, cancel=None, dst=None):
         t = _target(src_conn, name)
+        if dst:
+            t.dst = model.parse_name(dst)
         return transfer.swap_table(src_server, dst_server, t, tmp_path, delete, dry_run, cancel or threading.Event())
     return go
 
@@ -245,3 +248,120 @@ def test_check_table_column_mismatch_and_missing(check):
     out = check("FeeX")
     assert out.status == "skip"
     assert out.messages == [("WARN", "SqltoolA.dbo.FeeX：移行先に表がありません（反映が dry-run のときは入替を確かめられません）")]
+
+
+# ---- ビュー越しの入替 ----------------------------------------------------
+
+def _fail_identity_insert(cur, table, on):
+    raise pyodbc.ProgrammingError("42000", "[42000] Cannot find the object")
+
+
+@pytest.mark.db
+def test_swap_view_to_view_replaces_rows(run, dst_conn, tmp_path):
+    out = run("v_Memo")
+    assert out.status == "ok", out.messages
+    c = dst_conn("SqltoolA")
+    rows = [tuple(r) for r in c.cursor().execute("SELECT MemoId, Body, BodyLen FROM dbo.Memo ORDER BY MemoId")]
+    assert rows == [(1, "あ", 1), (2, "いい", 2), (3, "ううう", 3)]
+    assert _temps(c) == 0
+    assert (tmp_path / "backup" / "SqltoolA.dbo.v_Memo.bcp").exists()
+
+
+@pytest.mark.db
+def test_swap_view_append_only(run, dst_conn):
+    out = run("v_Memo", delete=False)
+    assert out.status == "ok", out.messages
+    assert _count(dst_conn("SqltoolA"), "dbo.Memo") == 4
+
+
+@pytest.mark.db
+def test_swap_view_dry_run_keeps_rows(run, dst_conn):
+    out = run("v_Memo", dry_run=True)
+    assert out.status == "ok", out.messages
+    assert any(k == "DRY" for k, _ in out.messages)
+    assert _count(dst_conn("SqltoolA"), "dbo.Memo") == 1
+
+
+@pytest.mark.db
+def test_swap_view_to_table(run, dst_conn):
+    out = run("v_顧客", dst="SqltoolA.dbo.顧客")
+    assert out.status == "ok", out.messages
+    assert _count(dst_conn("SqltoolA"), "dbo.顧客") == 3
+
+
+@pytest.mark.db
+def test_swap_view_identity_with_base_rights(run, dst_conn):
+    out = run("v_FeeAll")  # 試験のアカウントは裏の表にも権限がある
+    assert out.status == "ok", out.messages
+    ids = [r[0] for r in dst_conn("SqltoolA").cursor().execute("SELECT FeeId FROM dbo.Fee ORDER BY FeeId")]
+    assert ids == list(range(1, 11))
+
+
+@pytest.mark.db
+def test_swap_view_identity_without_rights_is_error(run, dst_conn, tmp_path, monkeypatch):
+    monkeypatch.setattr(transfer, "_set_identity_insert", _fail_identity_insert)
+    out = run("v_FeeAll")
+    assert out.status == "error"
+    assert out.messages[-1][1].startswith(
+        "SqltoolA.dbo.v_FeeAll：IDENTITY 列があるため入替しません（裏の表に IDENTITY_INSERT を掛けられません）：")
+    assert _count(dst_conn("SqltoolA"), "dbo.Fee") == 3
+    assert not (tmp_path / "backup" / "SqltoolA.dbo.v_FeeAll.bcp").exists()
+
+
+@pytest.mark.db
+def test_swap_view_column_mismatch(run, dst_conn):
+    out = run("v_Memo", dst="SqltoolA.dbo.v_FeeAll")
+    assert out.status == "error"
+    assert out.messages[-1][1] == "SqltoolA.dbo.v_FeeAll：移行元と列が違うため入替しません"
+    assert _count(dst_conn("SqltoolA"), "dbo.Fee") == 3
+
+
+@pytest.mark.db
+def test_swap_view_missing_dst(run, tmp_path):
+    out = run("v_Memo", dst="SqltoolA.dbo.v_None")
+    assert out.status == "error"
+    assert out.messages == [("ERROR", "SqltoolA.dbo.v_None：移行先にビュー・表がありません")]
+    out = run("v_Memo", dst="SqltoolA.dbo.v_None", dry_run=True)
+    assert out.status == "skip"
+    assert out.messages == [("WARN", "SqltoolA.dbo.v_None：移行先にビュー・表がありません（反映が dry-run のときは入替を確かめられません）")]
+
+
+@pytest.mark.db
+def test_swap_table_to_view_still_requires_table(run):
+    out = run("Fee", dst="SqltoolA.dbo.v_FeeAll")
+    assert out.status == "error"
+    assert out.messages == [("ERROR", "SqltoolA.dbo.v_FeeAll：移行先に表がありません")]
+
+
+@pytest.mark.db
+def test_view_columns_as_view_only_user(src_conn, dst_conn):
+    c = dst_conn("SqltoolA")
+    cur = c.cursor()
+    cur.execute("EXECUTE AS USER = 'sqltool_viewonly'")
+    try:
+        memo = _target(src_conn, "v_Memo")
+        assert transfer._view_columns(cur, memo) == [
+            ("MemoId", True, False, None), ("Body", True, False, None),
+            ("BodyLen", False, False, None), ("Ver", False, False, None)]
+        fee = transfer._view_columns(cur, _target(src_conn, "v_FeeAll"))
+        assert fee[0] == ("FeeId", True, True, "[SqltoolA].[dbo].[Fee]")
+        with pytest.raises(pyodbc.Error):
+            transfer._set_identity_insert(cur, fee[0][3], True)
+    finally:
+        cur.execute("REVERT")
+
+
+@pytest.mark.db
+def test_check_table_view_counts_only(check):
+    out = check("v_Memo")
+    assert out.status == "skip", out.messages
+    assert "移行元 3 行・移行先 1 行" in out.messages[-1][1]
+
+
+@pytest.mark.db
+def test_check_table_view_identity_without_rights_is_error(check, monkeypatch):
+    monkeypatch.setattr(transfer, "_set_identity_insert", _fail_identity_insert)
+    out = check("v_FeeAll")
+    assert out.status == "error"
+    assert out.messages[-1][1].startswith(
+        "SqltoolA.dbo.v_FeeAll：IDENTITY 列があるため入替しません（裏の表に IDENTITY_INSERT を掛けられません）：")

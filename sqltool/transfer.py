@@ -144,15 +144,78 @@ def first_type_diff(src_types, dst_types) -> tuple[str, str, str] | None:
     return None
 
 
-def _table_missing(cur, t: Target) -> bool:
-    return cur.execute("SELECT OBJECT_ID(?, 'U')", t.dst.three_part()).fetchone()[0] is None
+def _dst_kind(cur, t: Target) -> str | None:
+    """移行先が表なら "表"、ビューなら "ビュー"、どちらでもなければ None。"""
+    name = t.dst.three_part()
+    u, v = cur.execute("SELECT OBJECT_ID(?, 'U'), OBJECT_ID(?, 'V')", name, name).fetchone()
+    return "表" if u is not None else "ビュー" if v is not None else None
+
+
+def _dst_usable(t: Target, kind: str | None) -> bool:
+    """移行元が表なら移行先も表だけ。移行元がビューなら、移行先は表かビュー。"""
+    return kind == "表" or (kind == "ビュー" and t.kind == "ビュー")
 
 
 def _missing_outcome(t: Target, dry_run: bool) -> Outcome:
     d = t.dst.display()
+    what = "ビュー・表" if t.kind == "ビュー" else "表"
     if dry_run:  # 反映も dry-run なら、表はまだ作られていない
-        return Outcome("skip", [("WARN", f"{d}：移行先に表がありません（反映が dry-run のときは入替を確かめられません）")])
-    return Outcome("error", [("ERROR", f"{d}：移行先に表がありません")])
+        return Outcome("skip", [("WARN", f"{d}：移行先に{what}がありません（反映が dry-run のときは入替を確かめられません）")])
+    return Outcome("error", [("ERROR", f"{d}：移行先に{what}がありません")])
+
+
+class _ViewColumnsError(Exception):
+    pass
+
+
+def _view_columns(cur, t: Target) -> list[tuple[str, bool, bool, str | None]]:
+    """移行先のビューの (列名, INSERT に入れるか, IDENTITY か, 裏の表の 3 部名) を列の順に。
+    ビューにだけ権限があるアカウントでも読めるよう、sys.dm_exec_describe_first_result_set を使う。
+    計算列・rowversion は is_updateable が 0 なので入れない。IDENTITY も 0 だが、IDENTITY_INSERT で入れる。
+    隠し列（権限のあるアカウントで、ビューに無い主キーが返る）は読まない。"""
+    cur.execute(
+        "SELECT name, is_updateable, is_identity_column, source_database, source_schema, source_table, "
+        "error_number, error_message FROM sys.dm_exec_describe_first_result_set(?, NULL, 1) "
+        "WHERE is_hidden = 0 OR error_number IS NOT NULL ORDER BY column_ordinal",
+        f"SELECT * FROM {t.dst.three_part()}")
+    out = []
+    for name, upd, ident, sdb, ssch, stbl, errno, errmsg in cur.fetchall():
+        if errno is not None:
+            raise _ViewColumnsError(errmsg)
+        base = None
+        if ident and ssch and stbl:
+            base = ".".join(model.quote(x) for x in (sdb or t.dst.db, ssch, stbl))
+        out.append((name, bool(upd) or bool(ident), bool(ident), base))
+    return out
+
+
+def _set_identity_insert(cur, table: str, on: bool) -> None:
+    cur.execute(f"SET IDENTITY_INSERT {table} {'ON' if on else 'OFF'}")
+
+
+def _identity_problem(cur, d: str, cols: list[tuple[str, bool, bool, str | None]]) -> str | None:
+    """移行先のビューに IDENTITY の列があれば、裏の表に IDENTITY_INSERT を試しに掛ける。掛けられなければ誤りの文。
+    DELETE より前に呼ぶこと（トランザクションの中で SET が失敗すると、SQL Server はそこまでの DELETE を取り消す）。"""
+    idents = [c for c in cols if c[2]]
+    if not idents:
+        return None
+    base = idents[0][3]
+    if base is None:
+        return f"{d}：IDENTITY 列があるため入替しません（裏の表を特定できません）"
+    try:
+        _set_identity_insert(cur, base, True)
+        _set_identity_insert(cur, base, False)
+    except pyodbc.Error as e:
+        return f"{d}：IDENTITY 列があるため入替しません（裏の表に IDENTITY_INSERT を掛けられません）：{catalog._driver_message(e)}"
+    return None
+
+
+def _read_view_columns(cur, t: Target) -> tuple[list[tuple[str, bool, bool, str | None]], str | None]:
+    """_view_columns と同じ。読めなければ ([], 誤りの文)。"""
+    try:
+        return _view_columns(cur, t), None
+    except (_ViewColumnsError, pyodbc.Error) as e:
+        return [], f"{t.dst.display()}：移行先のビューの列を読めません：{catalog._driver_message(e)}"
 
 
 def _mismatch(src: Server, cur, t: Target, dst_names: list[str]) -> str | None:
@@ -200,16 +263,31 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
     try:
         conn = catalog.connect(dst, t.dst.db)
         cur = conn.cursor()
-        if _table_missing(cur, t):
+        kind = _dst_kind(cur, t)
+        if not _dst_usable(t, kind):
             return _missing_outcome(t, dry_run)
-        cols = _dst_columns(cur, t)
-        bad = _mismatch(src, cur, t, [c[0] for c in cols])
+        tbl = t.dst.three_part()
+        if kind == "ビュー":
+            vcols, bad = _read_view_columns(cur, t)
+            if bad:
+                return err(bad)
+            names = [c[0] for c in vcols]
+            insert_cols = [c[0] for c in vcols if c[1]]
+            identity_table = next((c[3] for c in vcols if c[2]), None)
+        else:
+            cols = _dst_columns(cur, t)
+            names = [c[0] for c in cols]
+            insert_cols = [c[0] for c in cols if not c[1] and not c[2]]
+            identity_table = tbl if any(c[3] for c in cols) else None
+        bad = _mismatch(src, cur, t, names)
         if bad:
             return err(bad)
+        if kind == "ビュー":
+            bad = _identity_problem(cur, d, vcols)  # 退避と DELETE より前に確かめる
+            if bad:
+                return err(bad)
         conn.rollback()
         cur.execute("SET XACT_ABORT ON; SET NOCOUNT ON;")
-        insert_cols = [c[0] for c in cols if not c[1] and not c[2]]
-        has_identity = any(c[3] for c in cols)
         _check(cancel)
 
         backup = Path(folder) / "backup" / f"{t.dst.file_stem()}.bcp"
@@ -227,18 +305,17 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
         run_bcp(in_cmd(dst, temp, data), cancel)
         _check(cancel)
 
-        before = _count(cur, t.dst.three_part())
+        before = _count(cur, tbl)
         n_src = _count(cur, temp)
-        tbl = t.dst.three_part()
         collist = ", ".join(model.quote(c) for c in insert_cols)
         if delete:
             cur.execute(f"DELETE FROM {tbl}")
         _check(cancel)
-        if has_identity:
-            cur.execute(f"SET IDENTITY_INSERT {tbl} ON")
+        if identity_table:  # 移行先がビューなら、ビューではなく裏の表に掛ける
+            _set_identity_insert(cur, identity_table, True)
         cur.execute(f"INSERT INTO {tbl} ({collist}) SELECT {collist} FROM {temp}")
-        if has_identity:
-            cur.execute(f"SET IDENTITY_INSERT {tbl} OFF")
+        if identity_table:
+            _set_identity_insert(cur, identity_table, False)
         after = _count(cur, tbl)
         want = expected_count(delete, before, n_src)
         if after != want:
@@ -280,9 +357,14 @@ def check_table(src: Server, dst: Server, t: Target) -> Outcome:
     try:
         conn = catalog.connect(dst, t.dst.db, autocommit=True)
         cur = conn.cursor()
-        if _table_missing(cur, t):
+        kind = _dst_kind(cur, t)
+        if not _dst_usable(t, kind):
             return _missing_outcome(t, True)
         bad = _mismatch(src, cur, t, [c[0] for c in _dst_columns(cur, t)])
+        if not bad and kind == "ビュー":
+            # 本実行で IDENTITY のために止まるなら、dry-run の確認でも同じ誤りを出す（試し掛けはデータを動かさない）
+            vcols, bad = _read_view_columns(cur, t)
+            bad = bad or _identity_problem(cur, d, vcols)
         if bad:
             return Outcome("error", [("ERROR", bad)])
         m = _count(cur, t.dst.three_part())

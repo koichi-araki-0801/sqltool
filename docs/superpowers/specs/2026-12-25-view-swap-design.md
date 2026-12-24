@@ -68,13 +68,13 @@
 5. 移行先へ `INSERT INTO 移行先 (列…) SELECT 列… FROM 一時表` を流す。
 6. 件数を照合し、dry-run なら ROLLBACK、そうでなければ COMMIT する。
 
-- INSERT に入れる列は、移行先で更新できる列だけにする。ビュー越しでは、計算列や rowversion などは入れられない。ビューの列の判定には、`sys.dm_exec_describe_first_result_set_for_object` の `is_updateable` を使う（作る人の判断。より確かな方法があれば替えてよい）。
+- INSERT に入れる列は、移行先で更新できる列だけにする。ビュー越しでは、計算列や rowversion などは入れられない。ビューの列の判定には、`sys.dm_exec_describe_first_result_set(N'SELECT * FROM <ビュー>', NULL, 1)` の `is_updateable` を使う（`_for_object` はプロシージャ専用で、ビューには使えなかった）。
 - 列（名前・数・順番）と型は、表のときと同じ決まりで完全一致を求める。違えば ERROR にして飛ばす。対象の確認でも「列が違う」と出す。
 
 ### 5.4 IDENTITY
 
 - 移行先がビューで、その列に IDENTITY の印があるときは、裏の表に `SET IDENTITY_INSERT … ON` を掛けてみる。掛けられなければ、そのビューは ERROR にして飛ばす。番号を振り直して入れることはしない。
-- 裏の表の名前は、`sys.dm_exec_describe_first_result_set_for_object` の `source_schema`・`source_table`、または `sys.sql_expression_dependencies` から引く（作る人の判断）。引けなければ ERROR にする。
+- 裏の表の名前は、同じ `sys.dm_exec_describe_first_result_set` の `source_database`・`source_schema`・`source_table` から引く（`sys.sql_expression_dependencies` は、ビューにだけ権限があるアカウントでは読めない）。引けなければ ERROR にする。
 - 今のアカウントには `ALTER` が無いので、IDENTITY 列のある表の上のビューは、実際にはいつも ERROR になる。ユーザーはこれを了承している。
 - 移行先が表のときは、今の表の入替と同じ。
 
