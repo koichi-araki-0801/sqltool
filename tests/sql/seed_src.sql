@@ -45,6 +45,16 @@ CREATE ROLE role_only_src;
 GRANT SELECT ON dbo.v_Fee TO role_read;
 GRANT EXECUTE ON dbo.usp_Fee TO role_only_src;
 GO
+-- ビューのデータ入替の試験（1 つの表をそのまま見せるビュー）
+CREATE TABLE dbo.Memo (MemoId int NOT NULL PRIMARY KEY, Body nvarchar(50) NOT NULL, BodyLen AS LEN(Body), Ver rowversion);
+INSERT INTO dbo.Memo (MemoId, Body) VALUES (1, N'あ'), (2, N'いい'), (3, N'ううう');
+GO
+CREATE VIEW dbo.v_Memo AS SELECT * FROM dbo.Memo;
+GO
+CREATE VIEW dbo.v_FeeAll AS SELECT * FROM dbo.Fee;
+GO
+CREATE VIEW dbo.v_顧客 AS SELECT * FROM dbo.顧客;
+GO
 USE SqltoolB;
 GO
 CREATE TABLE dbo.Item (ItemId int NOT NULL PRIMARY KEY);

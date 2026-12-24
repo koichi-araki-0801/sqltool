@@ -54,7 +54,7 @@ def test_resolve_kinds_rows_flags(src_conn):
     assert (fee.kind, fee.rows, fee.has_identity, fee.has_trigger) == ("表", 10, True, False)
     assert fee.columns == ["FeeId", "Amount", "Note"]
     assert by["Log_T"].has_trigger is True and by["Log_T"].has_identity is False
-    assert by["v_Fee"].kind == "ビュー" and by["v_Fee"].rows is None and by["v_Fee"].columns == []
+    assert by["v_Fee"].kind == "ビュー" and by["v_Fee"].rows is None and by["v_Fee"].columns == ["FeeId", "Amount"]
     assert by["usp_Fee"].kind == "プロシージャ"
     assert by["fn_Rate"].kind == "関数"
     assert by["tr_Log_T"].kind == "トリガー"
@@ -128,7 +128,8 @@ class _Cur:
 
     def execute(self, sql, *args):
         self.sql = sql
-        if self.conn.fail_on and self.conn.fail_on in sql:
+        if (self.conn.fail_on and self.conn.fail_on in sql
+                and (self.conn.fail_ids is None or (args and args[0] in self.conn.fail_ids))):
             raise pyodbc.Error("42000", "[42000] 読めません")
         return self
 
@@ -139,8 +140,8 @@ class _Cur:
 
 
 class _Conn:
-    def __init__(self, rows=(), fail_on=None):
-        self.rows, self.fail_on = rows, fail_on
+    def __init__(self, rows=(), fail_on=None, fail_ids=None):
+        self.rows, self.fail_on, self.fail_ids = rows, fail_on, fail_ids
 
     def cursor(self):
         return _Cur(self)
@@ -163,7 +164,30 @@ def test_resolve_query_failure_is_not_a_connect_failure():
 
 def test_resolve_one_object_failure_does_not_abort():
     rows = [("D", "dbo", "T1", "U ", 1, 5, 0, 0), ("D", "dbo", "V1", "V ", 2, None, 0, 0)]
-    conn = _Conn(rows=rows, fail_on="ORDER BY column_id")  # 表の列を読むところだけ失敗
+    conn = _Conn(rows=rows, fail_on="ORDER BY column_id", fail_ids={1})  # 表 T1 の列を読むところだけ失敗
     targets, errors = catalog.resolve(lambda db: conn, [TargetRow("D.dbo.X", prefix=True)])
     assert [t.src.name for t in targets] == ["V1"]
+    assert targets[0].columns == ["a"]  # ビューも列を読む
     assert errors == ["D.dbo.T1：移行元のカタログを読めません：[42000] 読めません"]
+
+
+@pytest.mark.db
+def test_resolve_view_has_columns(src_conn):
+    targets, errors = catalog.resolve(src_conn, [TargetRow("SqltoolA.dbo.v_Memo")])
+    assert errors == []
+    assert targets[0].kind == "ビュー" and targets[0].columns == ["MemoId", "Body", "BodyLen", "Ver"]
+    assert targets[0].dst_kind is None
+
+
+@pytest.mark.db
+def test_dst_info_kinds_and_flags(dst_conn):
+    c = dst_conn("SqltoolA")
+    assert catalog.dst_info(c, parse_name("SqltoolA.dbo.v_FeeAll")) == ("ビュー", True, True)
+    assert catalog.dst_info(c, parse_name("SqltoolA.dbo.Log_T")) == ("表", False, True)
+    assert catalog.dst_info(c, parse_name("SqltoolA.dbo.Fee")) == ("表", True, False)
+    assert catalog.dst_info(c, parse_name("SqltoolA.dbo.nosuch")) == (None, False, False)
+
+
+@pytest.mark.db
+def test_count_rows_on_view(src_conn):
+    assert catalog.count_rows(src_conn("SqltoolA"), parse_name("SqltoolA.dbo.v_Memo")) == 3

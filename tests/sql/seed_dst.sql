@@ -34,3 +34,15 @@ GO
 CREATE TABLE dbo.顧客 (顧客ID int NOT NULL PRIMARY KEY, 氏名 nvarchar(50) NOT NULL);
 CREATE ROLE role_read;
 GO
+-- ビューのデータ入替の試験。sqltool_viewonly はビューにだけ権限がある（裏の表には無い）
+CREATE TABLE dbo.Memo (MemoId int NOT NULL PRIMARY KEY, Body nvarchar(50) NOT NULL, BodyLen AS LEN(Body), Ver rowversion);
+INSERT INTO dbo.Memo (MemoId, Body) VALUES (99, N'古い');
+GO
+CREATE VIEW dbo.v_Memo AS SELECT * FROM dbo.Memo;
+GO
+CREATE VIEW dbo.v_FeeAll AS SELECT * FROM dbo.Fee;
+GO
+CREATE USER sqltool_viewonly WITHOUT LOGIN;
+GRANT SELECT, INSERT, DELETE ON dbo.v_Memo TO sqltool_viewonly;
+GRANT SELECT, INSERT, DELETE ON dbo.v_FeeAll TO sqltool_viewonly;
+GO

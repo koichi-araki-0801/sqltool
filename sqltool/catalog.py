@@ -64,6 +64,7 @@ class Target:
     has_identity: bool
     has_trigger: bool
     columns: list[str]
+    dst_kind: Kind | None = None  # 移行先の種類（"表"・"ビュー"・None＝無いか別の種類）。ビューの入替の行だけ埋める
 
 
 _SELECT = """
@@ -90,7 +91,30 @@ def _build(conn, r) -> Target:
     kind = KINDS[typ.strip()]
     n = ObjName(db, schema, name)
     return Target(n, n, kind, oid, int(rows or 0) if kind == "表" else None,
-                  bool(ident), bool(trig), _columns(conn, oid) if kind == "表" else [])
+                  bool(ident), bool(trig), _columns(conn, oid) if kind in ("表", "ビュー") else [])
+
+
+def dst_info(conn, name: ObjName) -> tuple[Kind | None, bool, bool]:
+    """移行先の (種類, IDENTITY 列があるか, トリガーがあるか)。種類は "表"・"ビュー"、無いか別の種類なら None。
+    ビューの IDENTITY は裏の表の印が列に引き継がれる。ビューのトリガーは、裏の表のトリガーが見えない
+    （ビューにだけ権限があるアカウントでは読めない）ので、確かめられないものとして常に True にする。"""
+    cur = conn.cursor()
+    row = cur.execute("SELECT object_id, type FROM sys.objects WHERE object_id = OBJECT_ID(?)",
+                      name.three_part()).fetchone()
+    kind = {"U": "表", "V": "ビュー"}.get(row[1].strip()) if row else None
+    if kind is None:
+        return None, False, False
+    ident = cur.execute("SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.columns WHERE object_id = ? AND is_identity = 1) "
+                        "THEN 1 ELSE 0 END", row[0]).fetchone()[0]
+    if kind == "ビュー":
+        return kind, bool(ident), True
+    trig = cur.execute("SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.triggers WHERE parent_id = ?) THEN 1 ELSE 0 END",
+                       row[0]).fetchone()[0]
+    return kind, bool(ident), bool(trig)
+
+
+def count_rows(conn, name: ObjName) -> int:
+    return int(conn.cursor().execute(f"SELECT COUNT_BIG(*) FROM {name.three_part()}").fetchone()[0])
 
 
 def _driver_message(e: Exception) -> str:
