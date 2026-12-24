@@ -106,12 +106,13 @@ def test_bridge_preview_uses_catalog(qtbot, bridge, stub_resolve, stub_scripts, 
     stub_scripts["src"] = {"v_New": "CREATE VIEW v\nAS SELECT 1", "usp_Same": "P", "Fee": "CREATE TABLE Fee (\n a int\n)"}
     stub_scripts["dst"] = {"usp_Same": "P  \r\n", "Fee": "CREATE TABLE Fee (\n a bigint\n)"}
     stub_scripts["dst_cols"] = {"Fee": ["a"]}
+    stub_resolve["counts"] = {"v_New": 4}
     res = _preview(qtbot, bridge, [["D.dbo.v_New", "", False], ["D.dbo.usp_Same", "", False], ["D.dbo.Fee", "", False]])
     assert res["ok"] is True and res["error"] == ""
     # 依存は無いので 表 → ビュー → プロシージャ の順
     assert [(i["dst"], i["kind"], i["rows"], i["diff"]) for i in res["items"]] == [
         ("DST : D.dbo.Fee", "表", 5, "違う"),
-        ("DST : D.dbo.v_New", "ビュー", -1, "新規"),
+        ("DST : D.dbo.v_New", "ビュー", 4, "新規"),
         ("DST : D.dbo.usp_Same", "プロシージャ", -1, "同じ"),
     ]
     first = res["items"][0]
@@ -139,6 +140,33 @@ def test_bridge_preview_type_difference_and_identity(qtbot, bridge, stub_resolve
     fee, other = res["items"]
     assert fee["columnsDiffer"] is True and fee["identity"] is True and fee["tableDiffers"] is False
     assert other["columnsDiffer"] is False and other["identity"] is False
+
+
+def test_bridge_preview_view_rows_counts_and_columns(qtbot, bridge, stub_resolve, stub_scripts):
+    x, y = _t("v_X", "ビュー", columns=("a",)), _t("v_Y", "ビュー", identity=True)
+    stub_resolve["targets"] = [x, y]
+    stub_resolve["counts"] = {"v_X": 7, "v_Y": 2}
+    stub_resolve["dst_info"] = {"v_X": ("表", True, False)}
+    stub_scripts["src"] = {"v_X": "V", "v_Y": "W"}
+    stub_scripts["dst"] = {"v_X": "CREATE TABLE v_X (a int, b int)"}
+    stub_scripts["dst_cols"] = {"v_X": ["a", "b"]}
+    res = _preview(qtbot, bridge, [["D.dbo.v_", "", True]])
+    vx, vy = res["items"]
+    assert (vx["rows"], vx["columnsDiffer"], vx["identity"]) == (7, True, True)
+    assert (vy["rows"], vy["columnsDiffer"], vy["identity"]) == (2, False, True)  # 移行先に無ければ移行元の印
+
+
+def test_bridge_preview_view_keeps_counts_when_definition_fails(qtbot, bridge, stub_resolve, stub_scripts, monkeypatch):
+    stub_resolve["targets"] = [_t("v_X", "ビュー")]
+    stub_resolve["counts"] = {"v_X": 5}
+    stub_resolve["dst_info"] = {"v_X": ("ビュー", True, True)}
+
+    def no_definition(conn, t):
+        raise catalog.ScriptError("定義を読めません")
+    monkeypatch.setattr(catalog, "script_for", no_definition)
+    res = _preview(qtbot, bridge, [["D.dbo.v_X", "", False]])
+    item = res["items"][0]
+    assert item["error"] and item["rows"] == 5 and item["identity"] is True
 
 
 def test_bridge_preview_reports_missing_principals_and_columns(qtbot, bridge, stub_resolve, stub_scripts):

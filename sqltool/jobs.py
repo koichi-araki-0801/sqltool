@@ -302,11 +302,22 @@ def _base_item(src: Server, dst: Server, t: Target) -> dict:
             "missingPrincipals": [], "error": ""}
 
 
-def _item(conns: Conns, src: Server, dst: Server, t: Target) -> tuple[dict, list[str]]:
-    item = _base_item(src, dst, t)
+_VIEW_KEYS = ("rows", "identity", "columnsDiffer")  # 定義を読めなくても残す、ビューの行の値
+
+
+def _item(conns: Conns, t: Target, item: dict) -> list[str]:
+    """item を埋め、差分の行を返す。途中で失敗したら例外。ビューの行の _VIEW_KEYS は定義より先に埋める
+    （ビューにだけ権限があるアカウントでは、定義（VIEW DEFINITION）を読めないことがある）。"""
     sconn = conns.get("src", t.src.db)
-    src_text = catalog.script_for(sconn, t)
     dconn = conns.get("dst", t.dst.db)
+    if t.kind == "ビュー":
+        item["rows"] = catalog.count_rows(sconn, t.src)
+        kind, ident, _ = catalog.dst_info(dconn, t.dst)
+        item["identity"] = ident if kind is not None else t.has_identity
+        if kind is not None:
+            item["columnsDiffer"] = (transfer.columns_differ(t.columns, dst_columns(dconn, t))
+                                     or types_differ(sconn, dconn, t))
+    src_text = catalog.script_for(sconn, t)
     dst_text = apply.current_script(dconn, t)
     cmp = apply.compare(sconn, dconn, t)  # 「同じ」かどうかは反映と同じ決まりで決める
     item["diff"] = cmp.diff
@@ -316,7 +327,7 @@ def _item(conns: Conns, src: Server, dst: Server, t: Target) -> tuple[dict, list
                                  or types_differ(sconn, dconn, t))
     # 新規でも反映で GRANT するので、移行先の DB にいない相手は数える
     item["missingPrincipals"] = apply.missing_principals(dconn, catalog.permissions(sconn, t))
-    return item, _diff(src_text, dst_text, item["diff"])
+    return _diff(src_text, dst_text, item["diff"])
 
 
 def preview(connect, src: Server, dst: Server, raw_rows: list, log: Log) -> PreviewResult:
@@ -330,10 +341,12 @@ def preview(connect, src: Server, dst: Server, raw_rows: list, log: Log) -> Prev
             return PreviewResult(False, NO_TARGETS)
         res = PreviewResult(True)
         for t in targets:
+            item = _base_item(src, dst, t)
             try:
-                item, lines = _item(conns, src, dst, t)
+                lines = _item(conns, t, item)
             except Exception as e:  # noqa: BLE001 - そのオブジェクトだけ誤りにして続ける
-                item = dict(_base_item(src, dst, t), error=str(e))
+                kept = {k: item[k] for k in _VIEW_KEYS} if t.kind == "ビュー" else {}
+                item = dict(_base_item(src, dst, t), error=str(e), **kept)
                 lines = []
                 log("ERROR", f"{t.src.display()}：対象の確認に失敗しました：{e}")
             res.items.append(item)
