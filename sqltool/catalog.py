@@ -65,6 +65,7 @@ class Target:
     has_trigger: bool
     columns: list[str]
     dst_kind: Kind | None = None  # 移行先の種類（"表"・"ビュー"・None＝無いか別の種類）。ビューの入替の行だけ埋める
+    dst_base: ObjName | None = None  # 移行先がビューのとき、その裏の表（1 つに決まるときだけ）
 
 
 _SELECT = """
@@ -111,6 +112,19 @@ def dst_info(conn, name: ObjName) -> tuple[Kind | None, bool, bool]:
     trig = cur.execute("SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.triggers WHERE parent_id = ?) THEN 1 ELSE 0 END",
                        row[0]).fetchone()[0]
     return kind, bool(ident), bool(trig)
+
+
+def view_base(conn, name: ObjName) -> ObjName | None:
+    """ビューが見せている表。1 つに決まらなければ None。ビューにだけ権限があるアカウントでも読めるよう、
+    sys.dm_exec_describe_first_result_set の source_* を使う（sys.sql_expression_dependencies は読めない）。"""
+    rows = conn.cursor().execute(
+        "SELECT DISTINCT source_database, source_schema, source_table "
+        "FROM sys.dm_exec_describe_first_result_set(?, NULL, 1) WHERE is_hidden = 0 AND source_table IS NOT NULL",
+        f"SELECT * FROM {name.three_part()}").fetchall()
+    if len(rows) != 1:
+        return None
+    db, schema, table = rows[0]
+    return ObjName(db or name.db, schema, table)
 
 
 def count_rows(conn, name: ObjName) -> int:

@@ -57,6 +57,25 @@ def test_plan_prod_dry_run_view_to_table_uses_table_flags():
     assert len(warns) == 1 and "本番では IDENTITY・トリガーのある表の入替は dry-run で流しません" in warns[0][1]
 
 
+def test_plan_view_skips_when_its_table_is_swapped_in_the_same_run():
+    # 表とそのビューを同じ実行で入れ替えると、追加のときに同じ行が 2 回入る。ビューの方を飛ばす
+    tbl = _t(name="T")
+    v = _t("ビュー", "v_T", dst_kind="ビュー")
+    v.dst_base = ObjName("D", "dbo", "t")  # 名前の大文字・小文字は区別しない
+    to_tbl = _t("ビュー", "v_T2", dst_kind="表")
+    to_tbl.dst = ObjName("D", "dbo", "T")
+    other = _t("ビュー", "v_U", dst_kind="ビュー")
+    other.dst_base = ObjName("D", "dbo", "U")
+    twin = _t("ビュー", "v_U2", dst_kind="ビュー")
+    twin.dst_base = ObjName("D", "dbo", "U")
+    steps, warns = jobs.plan_steps([tbl, v, to_tbl, other, twin], _ops(extract=False, apply=False), Server("dev"))
+    assert [(s.op, s.target.src.name) for s in steps] == [("入替", "T"), ("入替", "v_U")]
+    assert warns == [
+        ("WARN", "D.dbo.v_T：移行先の表 D.dbo.t を同じ実行で入れ替えるため、このビューの入替を飛ばします"),
+        ("WARN", "D.dbo.v_T2：移行先の表 D.dbo.T を同じ実行で入れ替えるため、このビューの入替を飛ばします"),
+        ("WARN", "D.dbo.v_U2：移行先の表 D.dbo.U を同じ実行で入れ替えるため、このビューの入替を飛ばします")]
+
+
 def test_plan_prefix_views_now_swap():
     # 移行先に無いビュー（dst_kind=None）も入替の手順にする（無いことは入替のところで ERROR にする）
     v1, v2, tbl = _t("ビュー", "v_1"), _t("ビュー", "v_2"), _t(name="T")

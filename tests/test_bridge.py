@@ -74,6 +74,7 @@ def stub_resolve(monkeypatch):
         return got
     monkeypatch.setattr(catalog, "dst_info", dst_info)
     monkeypatch.setattr(catalog, "count_rows", lambda conn, name: box["counts"].get(name.name, 0))
+    monkeypatch.setattr(catalog, "view_base", lambda conn, name: box.get("bases", {}).get(name.name))
     return box
 
 
@@ -364,6 +365,20 @@ def test_bridge_start_reads_dst_info_for_views(qtbot, bridge, stub_resolve, monk
         assert _start(bridge, ops=ops) is True
     assert seen == {"v_X": ("表", False), "Fee": (None, False)}  # 表の行は読まない
     assert ("WARN", "D.dbo.v_X：移行先が表のため反映を飛ばします") in logs
+
+
+def test_bridge_start_skips_view_over_a_swapped_table(qtbot, bridge, stub_resolve, monkeypatch, logs):
+    stub_resolve["targets"] = [_t("Fee"), _t("v_Fee", "ビュー")]
+    stub_resolve["dst_info"] = {"v_Fee": ("ビュー", True, True)}
+    stub_resolve["bases"] = {"v_Fee": ObjName("D", "dbo", "Fee")}
+    seen = []
+    monkeypatch.setattr(jobs, "run", lambda src, dst, steps, *a, **k: seen.extend(
+        (s.op, s.target.src.name) for s in steps) or Summary(0, 0, 0, 0, False))
+    ops = {"extract": False, "apply": False, "swap": True, "delete": False, "dryRun": True}
+    with qtbot.waitSignal(bridge.finished, timeout=5000):
+        assert _start(bridge, ops=ops) is True
+    assert seen == [("入替", "Fee")]
+    assert ("WARN", "D.dbo.v_Fee：移行先の表 D.dbo.Fee を同じ実行で入れ替えるため、このビューの入替を飛ばします") in logs
 
 
 def test_bridge_start_keeps_going_when_dst_info_fails(qtbot, bridge, stub_resolve, monkeypatch, logs):

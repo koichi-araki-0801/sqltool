@@ -191,3 +191,15 @@ def test_dst_info_kinds_and_flags(dst_conn):
 @pytest.mark.db
 def test_count_rows_on_view(src_conn):
     assert catalog.count_rows(src_conn("SqltoolA"), parse_name("SqltoolA.dbo.v_Memo")) == 3
+
+
+@pytest.mark.db
+def test_view_base_finds_the_one_table(dst_conn):
+    c = dst_conn("SqltoolA")
+    assert catalog.view_base(c, parse_name("SqltoolA.dbo.v_Memo")) == ObjName("SqltoolA", "dbo", "Memo")
+    cur = c.cursor()
+    cur.execute("EXECUTE AS USER = 'sqltool_viewonly'")  # ビューにだけ権限があっても引ける
+    try:
+        assert catalog.view_base(c, parse_name("SqltoolA.dbo.v_FeeAll")) == ObjName("SqltoolA", "dbo", "Fee")
+    finally:
+        cur.execute("REVERT")

@@ -10,7 +10,7 @@ import pyodbc
 
 from sqltool import apply, catalog, model, transfer
 from sqltool.catalog import Target
-from sqltool.model import Server, TargetRow
+from sqltool.model import ObjName, Server, TargetRow
 
 
 # ---- runner ----------------------------------------------------------------
@@ -44,10 +44,21 @@ def _same_server(a: Server, b: Server) -> bool:
     return a.server.strip().casefold() == b.server.strip().casefold()
 
 
+def _table_key(n: ObjName) -> tuple[str, str, str]:
+    return n.db.casefold(), n.schema.casefold(), n.name.casefold()
+
+
+def _view_table(t: Target) -> ObjName | None:
+    """ビューの行が実際にデータを入れる表（移行先が表ならそれ、ビューならその裏の表）。分からなければ None。"""
+    return t.dst if t.dst_kind == "表" else t.dst_base
+
+
 def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
                src: Server | None = None) -> tuple[list[Step], list[tuple[str, str]]]:
     steps: list[Step] = []
     warns: list[tuple[str, str]] = []
+    # 同じ実行で同じ表へ 2 回入れると、追加のときに同じ行が 2 回入る。表の行を先に数え、重なるビューは飛ばす
+    swapped = {_table_key(t.dst) for t in targets if ops.swap and t.kind == "表"}
     for t in targets:
         is_view = t.kind == "ビュー"
         if ops.extract:
@@ -60,10 +71,14 @@ def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
                 steps.append(Step("反映", t))
         if not ops.swap:
             continue
+        into = _view_table(t) if is_view else None
         if t.kind not in ("表", "ビュー"):
             warns.append(("WARN", f"{t.src.display()}：{t.kind}のため入替を飛ばします"))
         elif src is not None and _same_server(src, dst) and t.src == t.dst:
             warns.append(("WARN", f"{t.dst.display()}：移行元と移行先が同じ表です"))
+        elif into is not None and _table_key(into) in swapped:
+            warns.append(("WARN", f"{t.src.display()}：移行先の表 {into.display()} を同じ実行で入れ替えるため、"
+                                  "このビューの入替を飛ばします"))
         elif is_view and t.dst_kind != "表" and ops.dry_run and dst.production:
             warns.append(("WARN", f"{t.dst.display()}：本番では移行先がビューの入替は dry-run で流しません"
                                   "（裏の表のトリガーを確かめられないため）"))
@@ -76,6 +91,8 @@ def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
             if ops.dry_run and t.has_identity:
                 warns.append(("WARN", f"{t.dst.display()}：dry-run でも IDENTITY の現在値は進みます"))
             steps.append(Step("入替", t))
+        if into is not None:
+            swapped.add(_table_key(into))  # 後に同じ表へ入れるビューがあれば飛ばす
     return steps, warns
 
 
@@ -251,7 +268,9 @@ def attach_dst_info(conns: Conns, targets: list[Target], log: Log) -> None:
         if t.kind != "ビュー":
             continue
         try:
-            kind, ident, trig = catalog.dst_info(conns.get("dst", t.dst.db), t.dst)
+            dconn = conns.get("dst", t.dst.db)
+            kind, ident, trig = catalog.dst_info(dconn, t.dst)
+            t.dst_base = catalog.view_base(dconn, t.dst) if kind == "ビュー" else None
         except Exception as e:  # noqa: BLE001 - 接続の失敗も含め、その対象だけ WARN にして続ける
             log("WARN", f"{t.dst.display()}：移行先を読めません：{catalog._driver_message(e)}")
             t.dst_kind, t.has_trigger = None, True
