@@ -25,7 +25,7 @@ def _dst_target(dst_conn, t: Target) -> Target | None:
     row = _dst_row(dst_conn, t)
     if not row or row[1].strip() not in KINDS:
         return None
-    return Target(t.dst, t.dst, KINDS[row[1].strip()], row[0], None, False, False, [])
+    return Target(t.dst, t.dst, KINDS[row[1].strip()], row[0], None, False, [])
 
 
 def current_script(dst_conn, t: Target) -> str | None:

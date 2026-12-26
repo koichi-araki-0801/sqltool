@@ -133,18 +133,19 @@ def test_cascade_children_needs_view_definition(dst_conn):
     _cascade(c)
     cur = c.cursor()
     parent, plain = ObjName("SqltoolA", "dbo", "顧客"), ObjName("SqltoolA", "dbo", "Price")
-    assert catalog.cascade_children(cur, parent) == ["dbo.顧客_子"]
-    assert catalog.cascade_children(cur, plain) == []
-    assert catalog.cascade_children(cur, None) is None  # ビューの裏の表が分からない
-    assert catalog.cascade_children(cur, ObjName("SqltoolB", "dbo", "顧客")) is None  # つないでいない DB
+    assert catalog.cascade_children(c, parent) == ["dbo.顧客_子"]
+    assert catalog.cascade_children(c, plain) == []
+    assert catalog.cascade_children(c, ObjName("SqltoolA", "dbo", "無い表")) is None
+    assert catalog.cascade_children(c, None) is None  # ビューの裏の表が分からない
+    assert catalog.cascade_children(c, ObjName("SqltoolB", "dbo", "顧客")) is None  # つないでいない DB
     cur.execute("ALTER TABLE dbo.顧客_子 NOCHECK CONSTRAINT ALL")  # 効いていない外部キーは連鎖しない
-    assert catalog.cascade_children(cur, parent) == []
+    assert catalog.cascade_children(c, parent) == []
     cur.execute("ALTER TABLE dbo.顧客_子 CHECK CONSTRAINT ALL")
     cur.execute("CREATE USER t_only WITHOUT LOGIN; GRANT SELECT, INSERT, DELETE ON dbo.顧客 TO t_only")
     for user in ("t_only", "sqltool_viewonly"):
         cur.execute(f"EXECUTE AS USER = '{user}'")
         try:  # 親の表が見えていても、子の表が見えなければ外部キーは見えない
-            assert catalog.cascade_children(cur, parent) is None, user
+            assert catalog.cascade_children(c, parent) is None, user
         finally:
             cur.execute("REVERT")
 
@@ -167,8 +168,19 @@ def test_swap_delete_with_cascade_child_is_error(run, dst_conn, action, tmp_path
 
 
 @pytest.mark.db
+def test_swap_through_a_view_finds_the_cascade_of_its_table(run, dst_conn):
+    c = dst_conn("SqltoolA")
+    _cascade(c)
+    c.cursor().execute("EXEC('CREATE VIEW dbo.v_顧客 AS SELECT * FROM dbo.顧客')")
+    c.commit()
+    out = run("v_顧客")
+    assert out.status == "error" and "dbo.顧客_子 の行も消える" in out.messages[-1][1]
+    assert _count(c, "dbo.顧客_子") == 1
+
+
+@pytest.mark.db
 def test_swap_unverified_cascade_stops_unless_checked(run, dst_server, dst_conn, monkeypatch):
-    monkeypatch.setattr(catalog, "cascade_children", lambda cur, table: None)
+    monkeypatch.setattr(catalog, "cascade_children", lambda conn, table: None)
     out = run("v_Memo")
     assert out.status == "error"
     assert "連鎖して消える表があるか、権限が無く確かめられないため入替しません" in out.messages[-1][1]
@@ -179,7 +191,7 @@ def test_swap_unverified_cascade_stops_unless_checked(run, dst_server, dst_conn,
     out = run("v_Memo")
     assert out.status == "ok", out.messages
     assert ("INFO", "SqltoolA.dbo.v_Memo：連鎖して消える表の確認は、設定（cascade_checked）により省きました") in out.messages
-    monkeypatch.setattr(catalog, "cascade_children", lambda cur, table: ["dbo.子"])
+    monkeypatch.setattr(catalog, "cascade_children", lambda conn, table: ["dbo.子"])
     assert run("v_Memo").status == "error"  # 見えている連鎖は、印があっても止める
 
 
@@ -293,6 +305,29 @@ def test_swap_row_count_mismatch_is_error(run, dst_conn, monkeypatch):
 
 
 @pytest.mark.db
+@pytest.mark.parametrize("how", ["行数が違う", "途中で失敗"])
+def test_swap_bad_backup_is_removed(run, dst_conn, monkeypatch, tmp_path, how):
+    # 途中までの退避を残すと、同じ実行の次の退避が _2 になり、壊れた方を正しい退避と取り違える
+    real = transfer.run_bcp
+
+    def fake(cmd, cancel):
+        n = real(cmd, cancel)
+        if "backup" not in cmd[3]:
+            return n
+        if how == "途中で失敗":
+            raise transfer.BcpError("切断")
+        return n - 1
+
+    monkeypatch.setattr(transfer, "run_bcp", fake)
+    out = run("Fee")
+    assert out.status == "error"
+    if how == "行数が違う":
+        assert out.messages[-1][1] == "SqltoolA.dbo.Fee：運んだ行数が合いません（移行先 3 行・退避 2 行）"
+    assert list((tmp_path / "backup").iterdir()) == []
+    assert _count(dst_conn("SqltoolA"), "dbo.Fee") == 3
+
+
+@pytest.mark.db
 def test_swap_cancel_before_start(run, dst_conn):
     ev = threading.Event()
     ev.set()
@@ -341,8 +376,12 @@ def test_swap_cancel_while_waiting_for_lock(run, blocked, dst_conn, monkeypatch,
     else:
         monkeypatch.setattr(transfer, "run_bcp", fake)
     out = run("顧客", cancel=cancel)
-    assert time.monotonic() - started[0] < 3
+    assert time.monotonic() - started[0] < 2
     assert out.status == "error" and "中止しました（ROLLBACK 済み）" in out.messages[-1][1]
+    c = dst_conn("SqltoolA")
+    assert _temps(c) == 0
+    c.cursor().execute("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED")  # ほかの人のロックがまだ残っている
+    assert _count(c, "dbo.顧客") == 0
 
 
 @pytest.mark.db
@@ -351,8 +390,18 @@ def test_check_table_cancel_while_waiting_for_lock(src_server, dst_server, src_c
     blocked()
     start = _stop_soon(cancel)
     out = transfer.check_table(src_server, dst_server, t, True, cancel)
-    assert time.monotonic() - start < 3
+    assert time.monotonic() - start < 2
     assert out.status == "error" and out.messages == [("ERROR", "SqltoolA.dbo.顧客：中止しました")]
+
+
+def test_cancellable_stops_when_the_statement_had_already_finished():
+    class Cur:
+        def cancel(self):
+            pass
+    ev = threading.Event()
+    with pytest.raises(transfer._Cancel):
+        with transfer.cancellable(Cur(), ev):
+            ev.set()  # 文が終わった直後に中止が立った。次の文（COMMIT など）へ進ませない
 
 
 def test_cancellable_leaves_other_errors_alone():
@@ -414,6 +463,20 @@ def test_swap_alias_type_matches_its_base_type(run, src_conn, dst_conn):
     _alias_table(dst_conn("SqltoolA"), None, "nvarchar(20)")
     out = run("Tel")
     assert out.status == "ok", out.messages
+
+
+@pytest.mark.db
+def test_column_types_without_permission_on_the_alias(dst_conn):
+    # 別名の型は、型の権限が無いと sys.types に出ない。列ごと落とすと、隣の列とずれて比べてしまう
+    c = dst_conn("SqltoolA")
+    _alias_table(c, "nvarchar(20)")
+    cur = c.cursor()
+    cur.execute("CREATE USER t_only WITHOUT LOGIN; GRANT SELECT ON dbo.Tel TO t_only; EXECUTE AS USER = 't_only'")
+    try:
+        got = transfer.column_types(cur, ObjName("SqltoolA", "dbo", "Tel"))
+    finally:
+        cur.execute("REVERT")
+    assert [(n, ty) for n, ty, _ in got] == [("Id", "int"), ("V", "nvarchar(20)")]
 
 
 @pytest.mark.db

@@ -56,52 +56,73 @@ def _swaps_itself(t: Target) -> bool:
     return not src.isdisjoint(dst)
 
 
+def _skip_reason(t: Target, itself: bool, swapped: set, replaced: set) -> str | None:
+    """この行の入替を手順に入れない理由。入れるなら None。
+    swapped は、この実行で中身が変わる表。replaced は、これまでの手順がデータを消してから入れる移行先。"""
+    if t.kind not in ("表", "ビュー"):
+        return f"{t.src.display()}：{t.kind}のため入替を飛ばします"
+    if itself:
+        return f"{t.dst.display()}：移行元と移行先が同じ表です"
+    into = _view_table(t) if t.kind == "ビュー" else None
+    if into is not None and into.key() in swapped:
+        return f"{t.src.display()}：移行先の表 {into.display()} を同じ実行で入れ替えるため、このビューの入替を飛ばします"
+    if t.dst.key() in replaced:  # この行の DELETE が、先の行で入れたものを消してしまう
+        return f"{t.src.display()}：移行先 {t.dst.display()} を同じ実行で先に入れ替えるため、この行の入替を飛ばします"
+    return None
+
+
+def _swap_op(t: Target, ops: Ops, dst: Server) -> tuple[str, str | None]:
+    """入替を流すか、列と件数の確認だけにするか（元設計 8.6）と、WARN に出す文。"""
+    d = t.dst.display()
+    if not ops.dry_run:
+        return "入替", None
+    if not dst.production:
+        return "入替", f"{d}：dry-run でも IDENTITY の現在値は進みます" if t.dst_identity else None
+    if t.kind == "ビュー" and t.dst_kind != "表":
+        return "確認", f"{d}：本番では移行先がビューの入替は dry-run で流しません（裏の表のトリガーを確かめられないため）"
+    if t.dst_kind != "表":
+        return "確認", None  # 移行先に表が無い・読めない。理由は確認と attach_dst_info が出す
+    if t.dst_identity or t.dst_trigger:
+        return "確認", (f"{d}：本番では IDENTITY・トリガーのある表の入替は dry-run で流しません"
+                      "（IDENTITY の現在値が戻らず、トリガーの外への処理も消えないため）")
+    return "入替", None
+
+
 def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
                src: Server | None = None) -> tuple[list[Step], list[tuple[str, str]]]:
     steps: list[Step] = []
     warns: list[tuple[str, str]] = []
-    # 同じ実行で同じ表へ 2 回入れると、追加のときに同じ行が 2 回入る。表の行を先に数え、重なるビューは飛ばす
-    swapped = {t.dst.key() for t in targets if ops.swap and t.kind == "表"}
-    replaced: set[tuple[str, str, str]] = set()  # これまでの手順が中身を入れ替える移行先
+    same_server = src is not None and _same_server(src, dst)
+
+    def itself(t: Target) -> bool:
+        return same_server and _swaps_itself(t)
+
+    # 表と、その表を見せるビューを同じ実行で入れ替えると、追加のときに同じ行が 2 回入る。表の行を先に数え、
+    # 重なるビューは飛ばす（違う移行元から同じ表へ追加する行は、どちらも流す）
+    swapped = {t.dst.key() for t in targets if ops.swap and t.kind == "表" and not itself(t)}
+    replaced: set[tuple[str, str, str]] = set()
     for t in targets:
-        is_view = t.kind == "ビュー"
         if ops.extract:
             steps.append(Step("抽出", t))
         if ops.apply:
-            if ops.swap and is_view and t.dst_kind == "表":
+            if ops.swap and t.kind == "ビュー" and t.dst_kind == "表":
                 # 表と同じ名前でビューを作ろうとして失敗し、入替まで飛ばされるのを防ぐ
                 warns.append(("WARN", f"{t.src.display()}：移行先が表のため反映を飛ばします"))
             else:
                 steps.append(Step("反映", t))
         if not ops.swap:
             continue
-        into = _view_table(t) if is_view else None
-        if t.kind not in ("表", "ビュー"):
-            warns.append(("WARN", f"{t.src.display()}：{t.kind}のため入替を飛ばします"))
-        elif src is not None and _same_server(src, dst) and _swaps_itself(t):
-            warns.append(("WARN", f"{t.dst.display()}：移行元と移行先が同じ表です"))
-        elif into is not None and into.key() in swapped:
-            warns.append(("WARN", f"{t.src.display()}：移行先の表 {into.display()} を同じ実行で入れ替えるため、"
-                                  "このビューの入替を飛ばします"))
-        elif ops.delete and t.dst.key() in replaced:
-            # 後の行の DELETE が、先の行で入れたものを消してしまう
-            warns.append(("WARN", f"{t.src.display()}：移行先 {t.dst.display()} を同じ実行で先に入れ替えるため、"
-                                  "この行の入替を飛ばします"))
-        elif is_view and t.dst_kind != "表" and ops.dry_run and dst.production:
-            warns.append(("WARN", f"{t.dst.display()}：本番では移行先がビューの入替は dry-run で流しません"
-                                  "（裏の表のトリガーを確かめられないため）"))
-            steps.append(Step("確認", t))
-        elif ops.dry_run and dst.production and t.dst_kind is None:
-            steps.append(Step("確認", t))  # 移行先が無い・読めない。理由は確認と attach_dst_info が出す
-        elif ops.dry_run and dst.production and (t.dst_identity or t.dst_trigger):
-            warns.append(("WARN", f"{t.dst.display()}：本番では IDENTITY・トリガーのある表の入替は dry-run で流しません"
-                                  "（IDENTITY の現在値が戻らず、トリガーの外への処理も消えないため）"))
-            steps.append(Step("確認", t))  # 代わりに列と件数の確認だけを行う（8.6）
-        else:
-            if ops.dry_run and t.dst_identity:
-                warns.append(("WARN", f"{t.dst.display()}：dry-run でも IDENTITY の現在値は進みます"))
-            steps.append(Step("入替", t))
-        replaced.add(t.dst.key())
+        reason = _skip_reason(t, itself(t), swapped, replaced)
+        if reason:
+            warns.append(("WARN", reason))
+            continue
+        op, note = _swap_op(t, ops, dst)
+        if note:
+            warns.append(("WARN", note))
+        steps.append(Step(op, t))
+        if ops.delete:
+            replaced.add(t.dst.key())
+        into = _view_table(t) if t.kind == "ビュー" else None
         if into is not None:
             swapped.add(into.key())  # 後に同じ表へ入れるビューがあれば飛ばす
     return steps, warns
@@ -340,10 +361,11 @@ def _item(conns: Conns, t: Target, item: dict) -> list[str]:
     （ビューにだけ権限があるアカウントでは、定義（VIEW DEFINITION）を読めないことがある）。"""
     sconn = conns.get("src", t.src.db)
     dconn = conns.get("dst", t.dst.db)
-    if t.kind == "ビュー":
-        item["rows"] = catalog.count_rows(sconn, t.src)
+    if t.kind in ("表", "ビュー"):  # IDENTITY の印は、入替と同じく移行先のもの。移行先に無ければ移行元のもの
         kind, ident, _ = catalog.dst_info(dconn, t.dst)
         item["identity"] = ident if kind is not None else t.has_identity
+    if t.kind == "ビュー":
+        item["rows"] = catalog.count_rows(sconn, t.src)
         if kind is not None:
             item["columnsDiffer"] = (transfer.columns_differ(t.columns, dst_columns(dconn, t))
                                      or types_differ(sconn, dconn, t))

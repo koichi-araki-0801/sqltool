@@ -62,7 +62,6 @@ class Target:
     object_id: int
     rows: int | None
     has_identity: bool  # 移行元の印。入替を流すかどうかは、移行先の dst_identity・dst_trigger で決める
-    has_trigger: bool
     columns: list[str]
     # ここから下は、入替のときに jobs.attach_dst_info が埋める
     dst_kind: Kind | None = None  # 移行先の種類（"表"・"ビュー"・None＝無い・別の種類・読めない）
@@ -77,8 +76,6 @@ SELECT DB_NAME(), s.name, o.name, o.type, o.object_id,
   CASE WHEN o.type = 'U' THEN (SELECT SUM(p.rows) FROM sys.partitions p
                                WHERE p.object_id = o.object_id AND p.index_id IN (0, 1)) END,
   CASE WHEN EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = o.object_id AND c.is_identity = 1)
-       THEN 1 ELSE 0 END,
-  CASE WHEN EXISTS (SELECT 1 FROM sys.triggers t WHERE t.parent_id = o.object_id)
        THEN 1 ELSE 0 END
 FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
 WHERE o.is_ms_shipped = 0 AND s.name = ? AND o.name {cmp}
@@ -92,11 +89,11 @@ def _columns(conn, object_id: int) -> list[str]:
 
 
 def _build(conn, r) -> Target:
-    db, schema, name, typ, oid, rows, ident, trig = r
+    db, schema, name, typ, oid, rows, ident = r
     kind = KINDS[typ.strip()]
     n = ObjName(db, schema, name)
     return Target(n, n, kind, oid, int(rows or 0) if kind == "表" else None,
-                  bool(ident), bool(trig), _columns(conn, oid) if kind in ("表", "ビュー") else [])
+                  bool(ident), _columns(conn, oid) if kind in ("表", "ビュー") else [])
 
 
 def dst_info(conn, name: ObjName) -> tuple[Kind | None, bool, bool]:
@@ -131,18 +128,22 @@ def view_base(conn, name: ObjName) -> ObjName | None:
     return ObjName(db or name.db, schema, table)
 
 
-def cascade_children(cur, table: ObjName | None) -> list[str] | None:
+def cascade_children(conn, table: ObjName | None) -> list[str] | None:
     """table の行を消すと、連鎖して消える（または NULL・既定値になる）子の表。確かめられなければ None。
     外部キーは子の表の権限が無いと見えない。見えないことと無いことを区別できるのは、DB の VIEW DEFINITION が
     あるときだけなので、それが無くて 1 つも見えないときは「無い」と言わない。"""
-    db, sees_all = cur.execute("SELECT DB_NAME(), HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION')").fetchone()
-    if table is None or table.db.casefold() != db.casefold():
+    if table is None:
+        return None
+    cur = conn.cursor()
+    db, oid, sees_all = cur.execute("SELECT DB_NAME(), OBJECT_ID(?), HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', "
+                                    "'VIEW DEFINITION')", table.three_part()).fetchone()
+    if table.db.casefold() != db.casefold() or oid is None:
         return None
     rows = cur.execute(
         "SELECT DISTINCT s.name, o.name FROM sys.foreign_keys fk "
         "JOIN sys.objects o ON o.object_id = fk.parent_object_id JOIN sys.schemas s ON s.schema_id = o.schema_id "
-        "WHERE fk.referenced_object_id = OBJECT_ID(?) AND fk.delete_referential_action <> 0 AND fk.is_disabled = 0 "
-        "ORDER BY s.name, o.name", table.three_part()).fetchall()
+        "WHERE fk.referenced_object_id = ? AND fk.delete_referential_action <> 0 AND fk.is_disabled = 0 "
+        "ORDER BY s.name, o.name", oid).fetchall()
     if rows:
         return [f"{schema}.{name}" for schema, name in rows]
     return [] if sees_all == 1 else None
@@ -196,12 +197,14 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection], rows: list[TargetR
             continue
         for r in found:
             key = (r[0], r[4])
+            if key in conflicts:
+                continue
             if key in seen:
                 first = seen[key]
                 dst = model.parse_name(row.dst) if not row.prefix and row.dst.strip() else first.src
                 if dst.key() == first.dst.key():
                     warn(f"{first.src.display()}：同じ行が 2 つあるため、後の行を使いません")
-                elif key not in conflicts:
+                else:
                     conflicts.add(key)
                     errors.append(f"{first.src.display()}：移行先の違う行が 2 つあります")
                 continue

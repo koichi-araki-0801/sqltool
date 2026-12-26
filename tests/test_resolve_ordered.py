@@ -10,7 +10,7 @@ from sqltool.catalog import Target
 
 def _target(name: str, oid: int) -> Target:
     n = parse_name(name)
-    return Target(src=n, dst=n, kind="プロシージャ", object_id=oid, rows=None, has_identity=False, has_trigger=False, columns=[])
+    return Target(src=n, dst=n, kind="プロシージャ", object_id=oid, rows=None, has_identity=False, columns=[])
 
 
 class _Conns:

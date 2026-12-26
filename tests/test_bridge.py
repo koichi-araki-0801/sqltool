@@ -25,7 +25,7 @@ _OIDS = itertools.count(100)
 def _t(name, kind="表", rows=10, columns=("a",), oid=None, db="D", identity=False):
     n = ObjName(db, "dbo", name)
     return catalog.Target(n, n, kind, next(_OIDS) if oid is None else oid, rows if kind == "表" else None, identity,
-                          False, list(columns))
+                          list(columns))
 
 
 @pytest.fixture
@@ -132,7 +132,8 @@ def test_bridge_preview_uses_catalog(qtbot, bridge, stub_resolve, stub_scripts, 
 
 
 def test_bridge_preview_type_difference_and_identity(qtbot, bridge, stub_resolve, stub_scripts):
-    stub_resolve["targets"] = [_t("Fee", identity=True), _t("Other")]
+    stub_resolve["targets"] = [_t("Fee"), _t("Other", identity=True)]
+    stub_resolve["dst_info"] = {"Fee": ("表", True, False), "Other": ("表", False, False)}  # 印は移行先のものを出す
     stub_scripts["src"] = {"Fee": "T", "Other": "O"}
     stub_scripts["dst"] = {"Fee": "T", "Other": "O"}
     stub_scripts["dst_cols"] = {"Fee": ["a"], "Other": ["a"]}

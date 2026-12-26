@@ -160,10 +160,14 @@ def column_types(cur, table: ObjName) -> list[tuple[str, str, str | None]]:
     """(列名, 型の表記, 照合順序) を column_id 順に。別名の型は、反映と同じく元の型に展開する。"""
     cur.execute(
         "SELECT c.name, COALESCE(bt.name, ty.name), c.max_length, c.precision, c.scale, c.collation_name "
-        "FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
-        "LEFT JOIN sys.types bt ON bt.user_type_id = ty.system_type_id "
+        "FROM sys.columns c LEFT JOIN sys.types bt ON bt.user_type_id = c.system_type_id "
+        "LEFT JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
         "WHERE c.object_id = OBJECT_ID(?) ORDER BY c.column_id", table.three_part())
-    return [(r[0], catalog.type_text(r[1], r[2], r[3], r[4]), r[5]) for r in cur.fetchall()]
+    rows = cur.fetchall()
+    for r in rows:
+        if r[1] is None:  # 比べられないまま「同じ」にしない
+            raise RuntimeError(f"{table.display()}：{r[0]} の型を読めません")
+    return [(r[0], catalog.type_text(r[1], r[2], r[3], r[4]), r[5]) for r in rows]
 
 
 def first_type_diff(src_types, dst_types) -> tuple[str, str, str] | None:
@@ -285,7 +289,7 @@ def cascade_problem(conn, dst: Server, t: Target, kind: str) -> tuple[str, str] 
     """データ削除の前に、連鎖して消える表が無いことを確かめる。無ければ None。止めるなら ("ERROR", 文)、
     設定（cascade_checked）で確認を省いたなら ("INFO", 文)。見えている連鎖は、設定があっても止める。"""
     d = t.dst.display()
-    children = catalog.cascade_children(conn.cursor(), t.dst if kind == "表" else catalog.view_base(conn, t.dst))
+    children = catalog.cascade_children(conn, t.dst if kind == "表" else catalog.view_base(conn, t.dst))
     if children:
         return "ERROR", f"{d}：削除すると {'、'.join(children)} の行も消える（または NULL になる）ため入替しません"
     if children is not None:
@@ -306,7 +310,7 @@ class _CommitUnknown(Exception):
 
 @dataclass
 class _Swap:
-    """1 つの表（かビュー）の入替。_prepare・_carry・_replace の順に呼ぶ。"""
+    """1 つの表（かビュー）の入替。prepare・carry・replace の順に呼ぶ。"""
     src: Server
     dst: Server
     t: Target
@@ -374,9 +378,13 @@ class _Swap:
             before = _count(cur, f"{tbl} WITH (TABLOCK, HOLDLOCK)")
         backup = model.unused_path(Path(self.folder) / "backup" / f"{t.dst.file_stem()}.bcp")
         backup.parent.mkdir(parents=True, exist_ok=True)
-        saved = run_bcp(out_cmd(self.dst, t.dst, backup), self.cancel)
-        if saved != before:
-            raise _Stop(f"{d}：運んだ行数が合いません（移行先 {before} 行・退避 {saved} 行）")
+        try:
+            saved = run_bcp(out_cmd(self.dst, t.dst, backup), self.cancel)
+            if saved != before:
+                raise _Stop(f"{d}：運んだ行数が合いません（移行先 {before} 行・退避 {saved} 行）")
+        except BaseException:
+            backup.unlink(missing_ok=True)  # 途中までの退避を残すと、正しい退避と取り違える
+            raise
         self.msgs.append(("INFO", f"{d}：退避しました（{backup}）"))
         _check(self.cancel)
         collist = ", ".join(model.quote(c) for c in self.insert_cols)
@@ -448,7 +456,8 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
 
 
 def check_table(src: Server, dst: Server, t: Target, delete: bool, cancel: threading.Event) -> Outcome:
-    """本番の dry-run で、IDENTITY・トリガーのある表の入替の代わりに行う確認。列（名前・数・順番・型）と件数だけを見る。
+    """本番の dry-run で、流せない入替の代わりに行う確認。移行先があるか、列（名前・数・順番・型）、件数、
+    （データ削除ありなら）連鎖して消える表を見る。
     bcp も DML も退避もしない。"""
     d = t.dst.display()
     conn = sconn = None

@@ -67,10 +67,10 @@ euc-poc（EUC 生産性基盤 PoC）の統制とは無関係の独立したツ�
 
 本番のサーバーには作業表を作る権限が無いため、作業表は tempdb のグローバル一時表に置く（`CREATE TABLE` の権限が無くても作れる）。
 
-1. 移行元から `bcp "<DB>.<schema>.<表>" out <file> -N -T -S <移行元サーバー>` で出す（`-n` だと、端末の OEM コードページに無い文字が黙って変わる）。
-2. ツールが移行先へ接続し（この接続は最後まで開いたまま）、`SELECT TOP 0 * INTO ##swap_<表>_<番号> FROM <DB>.<schema>.<表>` で同じ形の一時表を作る。
+1. ツールが移行先へ接続し（この接続は最後まで開いたまま）、`SELECT TOP 0 * INTO ##swap_<表>_<番号> FROM <DB>.<schema>.<表>` で同じ形の一時表を作る。
+2. 移行元から `bcp "<DB>.<schema>.<表>" out <file> -N -T -S <移行元サーバー>` で出す（`-n` だと、端末の OEM コードページに無い文字が黙って変わる）。
 3. `bcp "tempdb..##swap_<表>_<番号>" in <file> -N -E -T -S <移行先サーバー>` で一時表に入れる。bcp が出したと言う行数と、一時表の件数が違えば止める。
-4. 同じ接続で 1 つのトランザクションを開き、移行先の表に共有ロック（`TABLOCK, HOLDLOCK`）を掛けてから、移行先を退避する（8.6）。確定するまでロックを持つので、退避に入らないまま消える行が出ない。続けて（データ削除を選んだときだけ `DELETE FROM <表>`）、（IDENTITY があれば `SET IDENTITY_INSERT <表> ON`）、`INSERT INTO <表> (<列>) SELECT <列> FROM ##swap_...`、（`SET IDENTITY_INSERT <表> OFF`）を流す。
+4. 同じ接続で 1 つのトランザクションを開き、移行先の表に共有ロック（`TABLOCK, HOLDLOCK`）を掛けてから、移行先を退避する（8.6）。確定するまでロックを持つので、退避に入らないまま消える行が出ない。退避した行数がロックの中で数えた件数と違えば、退避を消して止める。続けて（データ削除を選んだときだけ `DELETE FROM <表>`）、（IDENTITY があれば `SET IDENTITY_INSERT <表> ON`）、`INSERT INTO <表> (<列>) SELECT <列> FROM ##swap_...`、（`SET IDENTITY_INSERT <表> OFF`）を流す。
 5. 件数を照合し（8.6）、本番の実行なら COMMIT、dry-run なら ROLLBACK。
 6. 一時表を `DROP` し、ファイルを消す。ツールが落ちても、接続が切れれば一時表は自動で消える。
 
@@ -148,7 +148,7 @@ exe と同じフォルダの `appconfig.json` を読む。画面には名前を�
 
 ## 7. 自前ポータルの部品との関係
 
-- euc-poc の `selfportal/client/qml/SelfPortal/` から、Theme・UiButton・UiTextField・UiBadge・ThemeToggle・ConfirmDialog・Icon・FocusRing・SegmentedToggle・Card・TableContainer・ErrorBanner を写し、モジュール名を `SqlTool` に替えた。
+- euc-poc の `selfportal/client/qml/SelfPortal/` から、Theme・UiButton・UiTextField・UiBadge・ThemeToggle・Icon・FocusRing・SegmentedToggle・TableContainer・ErrorBanner を写し、モジュール名を `SqlTool` に替えた。
 - アイコンは自前ポータルと同じ方式（SVG の `currentColor` を置き換え、物理の画素で描く image provider）。足りないアイコン（database・plus・trash-2・folder-open・download・upload・arrow-right・arrow-left-right・file-spreadsheet・check）は lucide の形で足した。
 - 字は BIZ UDPGothic → Yu Gothic UI → Meiryo の順に、ある方を使う（自前ポータルの `fonts.py` と同じ）。
 - 自前ポータルに無いので新しく作った部品：UiCheckBox、UiComboBox、Section（中身に合わせた高さの区画）、EnvPicker（サーバーの選択）、ProdConfirmDialog（本番の確認）、PreviewDialog（対象の確認）。
@@ -160,7 +160,7 @@ exe と同じフォルダの `appconfig.json` を読む。画面には名前を�
 
 - 表（または Excel）の 1 行が、移行元の名前・移行先の名前・前方一致の 3 項。
 - 名前は `DB.スキーマ.オブジェクト`。スキーマを省くときは `DB..オブジェクト`（`dbo` とみなす）。点の無い名前はエラー。
-- SQL Server の角かっこは外す。`[TrustDB].[dbo].[usp_Fee]` は `TrustDB.dbo.usp_Fee`、`]]` は `]` に戻す。表で入力を終えたとき、Excel を読んだとき、実行するときに外す。
+- SQL Server の角かっこは外す。`[TrustDB].[dbo].[usp_Fee]` は `TrustDB.dbo.usp_Fee`、`]]` は `]` に戻す。表で入力を終えたとき、Excel を読んだとき、実行するときに外す。点・角かっこ・前後の空白を含む部分（`[My.DB]`・`[ a ]`）は、外すと別の名前になるので、画面では残す。
 - 移行先の名前は省略できる。省略すると、移行元と同じ名前。
 - 前方一致の行は、移行元のオブジェクト名を `LIKE '<名前>%'` で探す（`[`・`%`・`_` はエスケープ）。当たったオブジェクトは、移行先でも同じ名前にする（移行先の名前の欄は使わない）。
 - サーバーは、上で選んだ移行元・移行先のサーバー。

@@ -7,11 +7,11 @@ from sqltool.model import ObjName, Server, TargetRow
 from sqltool.jobs import Ops, Step
 
 
-def _t(kind="表", name="T", rows=1, identity=False, trigger=False, dst_kind=None,
+def _t(kind="表", name="T", rows=1, identity=False, dst_kind=None,
        dst_identity=False, dst_trigger=False, dst=None):
     n = ObjName("D", "dbo", name)
     return catalog.Target(n, ObjName("D", "dbo", dst) if dst else n, kind, 1, rows if kind == "表" else None,
-                          identity, trigger, ["a"], dst_kind, dst_identity=dst_identity, dst_trigger=dst_trigger)
+                          identity, ["a"], dst_kind, dst_identity=dst_identity, dst_trigger=dst_trigger)
 
 
 def _ops(**kw):
@@ -117,14 +117,16 @@ def test_plan_prod_dry_run_uses_dst_flags():
     # 印は移行先のものを見る。移行元の印は、移行先の実態とずれる
     prod = Server("prod", production=True)
     ops = _ops(extract=False, apply=False, dry_run=True)
-    src_only = _t(name="A", identity=True, trigger=True, dst_kind="表")
+    src_only = _t(name="A", identity=True, dst_kind="表")
     dst_only = _t(name="B", dst_kind="表", dst_trigger=True)
     steps, warns = jobs.plan_steps([src_only, dst_only], ops, prod)
     assert [(s.op, s.target.src.name) for s in steps] == [("入替", "A"), ("確認", "B")]
     assert len(warns) == 1
     # 移行先が無い・読めない表は、確認だけ。理由は確認と attach_dst_info が出すので、ここでは何も言わない
-    steps, warns = jobs.plan_steps([_t(name="C", dst_kind=None)], ops, prod)
-    assert [(s.op, s.target.src.name) for s in steps] == [("確認", "C")] and warns == []
+    # 表の行の移行先がビューのときも、確認が「移行先に表がありません」と出す
+    for kind, trigger in ((None, False), ("ビュー", True)):
+        steps, warns = jobs.plan_steps([_t(name="C", dst_kind=kind, dst_trigger=trigger)], ops, prod)
+        assert [(s.op, s.target.src.name) for s in steps] == [("確認", "C")] and warns == []
 
 
 @pytest.mark.parametrize("second", ["X", "x"])
@@ -134,6 +136,18 @@ def test_plan_same_dst_with_delete_skips_later(second):
     steps, warns = jobs.plan_steps([a, b], _ops(extract=False, apply=False), Server("dev"))
     assert [(s.op, s.target.src.name) for s in steps] == [("入替", "T1")]
     assert warns == [("WARN", f"D.dbo.T2：移行先 D.dbo.{second} を同じ実行で先に入れ替えるため、この行の入替を飛ばします")]
+
+
+def test_plan_skipped_row_does_not_block_a_later_row():
+    # X→X は同じ表なので飛ばす。何も入れていないので、後の Y→X は流す
+    itself, other = _t(name="X", dst_kind="表"), _t(name="Y", dst="X", dst_kind="表")
+    view = _t("ビュー", "v_Y", dst="v_X", dst_kind="ビュー")
+    view.dst_base = ObjName("D", "dbo", "X")
+    for later in (other, view):
+        steps, warns = jobs.plan_steps([itself, later], _ops(extract=False, apply=False), Server("SRV"),
+                                       src=Server("SRV"))
+        assert [s.target.src.name for s in steps] == [later.src.name]
+        assert warns == [("WARN", "D.dbo.X：移行元と移行先が同じ表です")]
 
 
 def test_plan_same_dst_append_keeps_both():
@@ -168,7 +182,6 @@ def test_attach_dst_info_reads_tables_too(src_server, dst_server, src_conn, dst_
         conns.close()
     assert [(t.dst_kind, t.dst_identity, t.dst_trigger) for t in ts] == [
         ("表", False, True), (None, False, False), ("表", True, False), ("ビュー", False, True)]
-    assert not ts[0].has_trigger  # 移行元の印は変えない
     assert ts[3].src_base == ObjName("SqltoolA", "dbo", "Memo") == ts[3].dst_base
 
 

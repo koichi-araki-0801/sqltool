@@ -8,7 +8,7 @@ from sqltool.model import ObjName, TargetRow, parse_name
 
 def _t(name, kind, oid, db="D"):
     n = ObjName(db, "dbo", name)
-    return Target(n, n, kind, oid, None, False, False, [])
+    return Target(n, n, kind, oid, None, False, [])
 
 
 def _k(t):
@@ -51,9 +51,9 @@ def test_resolve_kinds_rows_flags(src_conn):
     assert errors == []
     by = {t.src.name: t for t in targets}
     fee = by["Fee"]
-    assert (fee.kind, fee.rows, fee.has_identity, fee.has_trigger) == ("表", 10, True, False)
+    assert (fee.kind, fee.rows, fee.has_identity) == ("表", 10, True)
     assert fee.columns == ["FeeId", "Amount", "Note"]
-    assert by["Log_T"].has_trigger is True and by["Log_T"].has_identity is False
+    assert by["Log_T"].has_identity is False
     assert by["v_Fee"].kind == "ビュー" and by["v_Fee"].rows is None and by["v_Fee"].columns == ["FeeId", "Amount"]
     assert by["usp_Fee"].kind == "プロシージャ"
     assert by["fn_Rate"].kind == "関数"
@@ -105,11 +105,12 @@ def test_duplicates_keep_first_and_unsupported(src_conn):
 
 @pytest.mark.db
 def test_duplicate_source_with_two_targets_is_error(src_conn):
-    # どちらの移行先が正しいか分からないので、先の行も流さない。3 つ目があっても誤りは 1 件
+    # どちらの移行先が正しいか分からないので、先の行も流さない。3 つ目からは何も言わない
     warns = []
     targets, errors = catalog.resolve(src_conn, [
         TargetRow("SqltoolA.dbo.Fee_", prefix=True), TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.X"),
-        TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.Y"), TargetRow("SqltoolA.dbo.Price"),
+        TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.Y"), TargetRow("SqltoolA.dbo.Fee_Detail"),
+        TargetRow("SqltoolA.dbo.Price"),
     ], warns.append)
     assert [t.src.name for t in targets] == ["Price"]
     assert errors == ["SqltoolA.dbo.Fee_Detail：移行先の違う行が 2 つあります"]
@@ -178,7 +179,7 @@ def test_resolve_query_failure_is_not_a_connect_failure():
 
 
 def test_resolve_one_object_failure_does_not_abort():
-    rows = [("D", "dbo", "T1", "U ", 1, 5, 0, 0), ("D", "dbo", "V1", "V ", 2, None, 0, 0)]
+    rows = [("D", "dbo", "T1", "U ", 1, 5, 0), ("D", "dbo", "V1", "V ", 2, None, 0)]
     conn = _Conn(rows=rows, fail_on="ORDER BY column_id", fail_ids={1})  # 表 T1 の列を読むところだけ失敗
     targets, errors = catalog.resolve(lambda db: conn, [TargetRow("D.dbo.X", prefix=True)])
     assert [t.src.name for t in targets] == ["V1"]

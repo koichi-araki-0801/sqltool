@@ -5,6 +5,6 @@
   ],
   "targets": [
     { "server": "SRV-UAT01" },
-    { "server": "SRV-PRD01", "production": true }
+    { "server": "SRV-PRD01", "production": true, "cascade_checked": false }
   ]
 }
