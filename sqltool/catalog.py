@@ -61,9 +61,14 @@ class Target:
     kind: Kind
     object_id: int
     rows: int | None
-    has_identity: bool
-    has_trigger: bool
+    has_identity: bool  # 移行元の印。入替を流すかどうかは、移行先の dst_identity・dst_trigger で決める
     columns: list[str]
+    # ここから下は、入替のときに jobs.attach_dst_info が埋める
+    dst_kind: Kind | None = None  # 移行先の種類（"表"・"ビュー"・None＝無い・別の種類・読めない）
+    dst_base: ObjName | None = None  # 移行先がビューのとき、その裏の表（1 つに決まるときだけ）
+    dst_identity: bool = False
+    dst_trigger: bool = False  # 移行先がビューなら、裏の表のトリガーを確かめられないので True
+    src_base: ObjName | None = None  # 移行元がビューのとき、その裏の表（1 つに決まるときだけ）
 
 
 _SELECT = """
@@ -71,8 +76,6 @@ SELECT DB_NAME(), s.name, o.name, o.type, o.object_id,
   CASE WHEN o.type = 'U' THEN (SELECT SUM(p.rows) FROM sys.partitions p
                                WHERE p.object_id = o.object_id AND p.index_id IN (0, 1)) END,
   CASE WHEN EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = o.object_id AND c.is_identity = 1)
-       THEN 1 ELSE 0 END,
-  CASE WHEN EXISTS (SELECT 1 FROM sys.triggers t WHERE t.parent_id = o.object_id)
        THEN 1 ELSE 0 END
 FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
 WHERE o.is_ms_shipped = 0 AND s.name = ? AND o.name {cmp}
@@ -86,11 +89,68 @@ def _columns(conn, object_id: int) -> list[str]:
 
 
 def _build(conn, r) -> Target:
-    db, schema, name, typ, oid, rows, ident, trig = r
+    db, schema, name, typ, oid, rows, ident = r
     kind = KINDS[typ.strip()]
     n = ObjName(db, schema, name)
     return Target(n, n, kind, oid, int(rows or 0) if kind == "表" else None,
-                  bool(ident), bool(trig), _columns(conn, oid) if kind == "表" else [])
+                  bool(ident), _columns(conn, oid) if kind in ("表", "ビュー") else [])
+
+
+def dst_info(conn, name: ObjName) -> tuple[Kind | None, bool, bool]:
+    """移行先の (種類, IDENTITY 列があるか, トリガーがあるか)。種類は "表"・"ビュー"、無いか別の種類なら None。
+    ビューの IDENTITY は裏の表の印が列に引き継がれる。ビューのトリガーは、裏の表のトリガーが見えない
+    （ビューにだけ権限があるアカウントでは読めない）ので、確かめられないものとして常に True にする。"""
+    cur = conn.cursor()
+    row = cur.execute("SELECT object_id, type FROM sys.objects WHERE object_id = OBJECT_ID(?)",
+                      name.three_part()).fetchone()
+    kind = {"U": "表", "V": "ビュー"}.get(row[1].strip()) if row else None
+    if kind is None:
+        return None, False, False
+    ident = cur.execute("SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.columns WHERE object_id = ? AND is_identity = 1) "
+                        "THEN 1 ELSE 0 END", row[0]).fetchone()[0]
+    if kind == "ビュー":
+        return kind, bool(ident), True
+    trig = cur.execute("SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.triggers WHERE parent_id = ?) THEN 1 ELSE 0 END",
+                       row[0]).fetchone()[0]
+    return kind, bool(ident), bool(trig)
+
+
+def view_base(conn, name: ObjName) -> ObjName | None:
+    """ビューが見せている表。1 つに決まらなければ None。ビューにだけ権限があるアカウントでも読めるよう、
+    sys.dm_exec_describe_first_result_set の source_* を使う（sys.sql_expression_dependencies は読めない）。"""
+    rows = conn.cursor().execute(
+        "SELECT DISTINCT source_database, source_schema, source_table "
+        "FROM sys.dm_exec_describe_first_result_set(?, NULL, 1) WHERE is_hidden = 0 AND source_table IS NOT NULL",
+        f"SELECT * FROM {name.three_part()}").fetchall()
+    if len(rows) != 1:
+        return None
+    db, schema, table = rows[0]
+    return ObjName(db or name.db, schema, table)
+
+
+def cascade_children(conn, table: ObjName | None) -> list[str] | None:
+    """table の行を消すと、連鎖して消える（または NULL・既定値になる）子の表。確かめられなければ None。
+    外部キーは子の表の権限が無いと見えない。見えないことと無いことを区別できるのは、DB の VIEW DEFINITION が
+    あるときだけなので、それが無くて 1 つも見えないときは「無い」と言わない。"""
+    if table is None:
+        return None
+    cur = conn.cursor()
+    db, oid, sees_all = cur.execute("SELECT DB_NAME(), OBJECT_ID(?), HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', "
+                                    "'VIEW DEFINITION')", table.three_part()).fetchone()
+    if table.db.casefold() != db.casefold() or oid is None:
+        return None
+    rows = cur.execute(
+        "SELECT DISTINCT s.name, o.name FROM sys.foreign_keys fk "
+        "JOIN sys.objects o ON o.object_id = fk.parent_object_id JOIN sys.schemas s ON s.schema_id = o.schema_id "
+        "WHERE fk.referenced_object_id = ? AND fk.delete_referential_action <> 0 AND fk.is_disabled = 0 "
+        "ORDER BY s.name, o.name", oid).fetchall()
+    if rows:
+        return [f"{schema}.{name}" for schema, name in rows]
+    return [] if sees_all == 1 else None
+
+
+def count_rows(conn, name: ObjName) -> int:
+    return int(conn.cursor().execute(f"SELECT COUNT_BIG(*) FROM {name.three_part()}").fetchone()[0])
 
 
 def _driver_message(e: Exception) -> str:
@@ -100,12 +160,15 @@ def _driver_message(e: Exception) -> str:
     return str(e)
 
 
-def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
-            rows: list[TargetRow]) -> tuple[list[Target], list[str]]:
+def resolve(src_conn_for: Callable[[str], pyodbc.Connection], rows: list[TargetRow],
+            warn: Callable[[str], None] = lambda msg: None) -> tuple[list[Target], list[str]]:
+    """行をオブジェクトに解決し、(対象, 誤りの文) を返す。同じ移行元が 2 回出たら（前方一致で当たったものを含む）、
+    移行先も同じなら後の方を使わず warn に知らせ、移行先が違えば誤りにしてどちらも使わない。"""
     conns: dict[str, pyodbc.Connection] = {}
     targets: list[Target] = []
     errors: list[str] = []
-    seen: set[Key] = set()
+    seen: dict[Key, Target] = {}
+    conflicts: set[Key] = set()
     for row in rows:
         src = model.parse_name(row.src)
         try:
@@ -134,7 +197,16 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
             continue
         for r in found:
             key = (r[0], r[4])
+            if key in conflicts:
+                continue
             if key in seen:
+                first = seen[key]
+                dst = model.parse_name(row.dst) if not row.prefix and row.dst.strip() else first.src
+                if dst.key() == first.dst.key():
+                    warn(f"{first.src.display()}：同じ行が 2 つあるため、後の行を使いません")
+                else:
+                    conflicts.add(key)
+                    errors.append(f"{first.src.display()}：移行先の違う行が 2 つあります")
                 continue
             try:
                 t = _build(conn, r)
@@ -142,11 +214,11 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
                 errors.append(f"{ObjName(r[0], r[1], r[2]).display()}：移行元のカタログを読めません："
                               f"{_driver_message(e)}")
                 continue
-            seen.add(key)
+            seen[key] = t
             if not row.prefix and row.dst.strip():
                 t.dst = model.parse_name(row.dst)
             targets.append(t)
-    return targets, errors
+    return [t for t in targets if (t.src.db, t.object_id) not in conflicts], errors
 
 
 def load_dependencies(conn: pyodbc.Connection, object_ids: list[int]) -> dict[Key, set[Key]]:
@@ -226,8 +298,8 @@ def module_definition(conn, t: Target) -> str:
     return rewrite_definition(row[0] if row else None, t.dst, t.src.display())
 
 
-def _type_sql(r) -> str:
-    name, length, prec, scale = r.type_name, r.max_length, r.precision, r.scale
+def type_text(name: str, length: int, prec: int, scale: int) -> str:
+    """型の書き方。CREATE TABLE の組み立てと、入替の型の比べ方で同じものを使う。"""
     if name in ("char", "varchar", "binary", "varbinary"):
         return f"{name}({'MAX' if length == -1 else length})"
     if name in ("nchar", "nvarchar"):
@@ -269,7 +341,7 @@ ORDER BY ic.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id
 def _column_sql(r) -> str:
     if r.comp_def is not None:
         return f"{model.quote(r.name)} AS {r.comp_def}" + (" PERSISTED" if r.is_persisted else "")
-    parts = [model.quote(r.name), _type_sql(r)]
+    parts = [model.quote(r.name), type_text(r.type_name, r.max_length, r.precision, r.scale)]
     if r.collation_name and r.collation_name != r.db_coll:
         parts.append(f"COLLATE {r.collation_name}")
     if r.is_identity:
@@ -278,6 +350,16 @@ def _column_sql(r) -> str:
     if r.df_name:
         parts.append(f"CONSTRAINT {model.quote(r.df_name)} DEFAULT {r.df_def}")
     return " ".join(parts)
+
+
+_INDEX_KINDS = {1: "CLUSTERED", 2: "NONCLUSTERED"}  # 作れる索引の種類（sys.indexes.type）
+
+
+def unsupported_indexes(conn, t: Target) -> list[str]:
+    """表の索引のうち、CREATE TABLE のスクリプトに入れないもの（列ストアなど）の名前。"""
+    if t.kind != "表":
+        return []
+    return [r.name for r in conn.cursor().execute(_INDEXES, t.object_id).fetchall() if r.type not in _INDEX_KINDS]
 
 
 def _key_list(cols) -> str:
@@ -298,10 +380,9 @@ def table_ddl(conn, t: Target) -> str:
     after: list[str] = []
     tbl = t.dst.two_part()
     for ix in cur.execute(_INDEXES, t.object_id).fetchall():
-        if ix.type not in (1, 2):
-            after.append(f"-- 未対応の索引: {ix.name}")
-            continue
-        kind = "CLUSTERED" if ix.type == 1 else "NONCLUSTERED"
+        if ix.type not in _INDEX_KINDS:
+            continue  # 作らない。名前は unsupported_indexes で知らせる
+        kind = _INDEX_KINDS[ix.type]
         key = _key_list(keys.get(ix.index_id, []))
         if ix.is_primary_key or ix.is_unique_constraint:
             what = "PRIMARY KEY" if ix.is_primary_key else "UNIQUE"
@@ -364,12 +445,14 @@ def grants_script(perms: list[Permission], obj_two_part: str) -> str:
 
 
 def script_for(conn, t: Target) -> str:
-    return (f"USE {model.quote(t.dst.db)};\nGO\n" + definition_script(conn, t)
+    # 作らない索引の名前は、ファイルにだけ残す。比べる定義（definition_script）に入れると、移行先と必ず食い違う
+    notes = "".join(f"-- 未対応の索引: {name}\n" for name in unsupported_indexes(conn, t))
+    return (f"USE {model.quote(t.dst.db)};\nGO\n" + notes + definition_script(conn, t)
             + grants_script(permissions(conn, t), t.dst.two_part()))
 
 
 def write_extract(folder: Path, t: Target, text: str) -> Path:
-    path = Path(folder) / "extract" / f"{t.src.file_stem()}.sql"
+    path = model.unused_path(Path(folder) / "extract" / f"{t.src.file_stem()}.sql")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8-sig", newline="")
     return path

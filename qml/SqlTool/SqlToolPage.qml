@@ -51,10 +51,11 @@ Page {
         logView.positionViewAtEnd()
     }
     // SQL Server の角かっこ（[TrustDB].[dbo].[usp_Fee]）を外す。]] は ] に戻す。
-    // 点を含む部分（[My.DB]）は外すと分け方が変わるので、角かっこのまま残す（実行のときに backend が分ける）
+    // 点・角かっこ・前後の空白を含む部分（[My.DB]・[x[1]]]・[ a ]）は、外すと別の名前になるので、そのまま残す
+    // （実行のときに backend が分ける）
     function unbracket(s) {
         return (s || "").replace(/\[((?:[^\]]|\]\])*)\]/g, function (m, inner) {
-            return inner.indexOf(".") >= 0 ? m : inner.replace(/\]\]/g, "]")
+            return /[.\[]|^\s|\s$/.test(inner) ? m : inner.replace(/\]\]/g, "]")
         }).trim()
     }
     // 名前の先頭（DB）。角かっこの外の最初の点までを返す（[My.DB].dbo.t なら [My.DB]）。点が無ければ ""
@@ -128,7 +129,7 @@ Page {
         if (closeWhenIdle) { closeWhenIdle = false; Qt.callLater(page.closeAllowed) }
     }
 
-    function runSelected(confirmLarge) {
+    function runSelected() {
         if (!anyOp) { log("WARN", "操作を 1 つ以上選んでください"); return }
         var rows = rowList()
         if (rows.length === 0) { log("WARN", "対象がありません"); return }
@@ -137,12 +138,12 @@ Page {
             ops: { extract: opExtract.checked, apply: opApply.checked, swap: opSwap.checked,
                    delete: opSwap.checked && deleteData.checked, dryRun: dryRun.checked }
         }
-        startRun(confirmLarge)
+        startRun()
     }
-    function startRun(confirmLarge) {
+    function startRun() {
         var r = lastRun
         cancelRequested = false; done = 0; total = 0; ngCount = 0; current = ""
-        runActive = page.backend.start(r.src, r.dst, r.rows, r.ops, r.out, confirmLarge)
+        runActive = page.backend.start(r.src, r.dst, r.rows, r.ops, r.out)
     }
 
     Connections {
@@ -157,10 +158,6 @@ Page {
             if (!result.ok) return
             previewDialog.items = result.items
             previewDialog.open()
-        }
-        function onNeedsLargeConfirm(count, limit) {
-            largeDialog.title = count + " 個の表が " + limit + " 行を超えています。続けますか？"
-            largeDialog.open()
         }
     }
 
@@ -260,7 +257,7 @@ Page {
                 iconName: "send"
                 text: dryRun.checked ? "dry-run で実行" : "実行"
                 enabled: page.anyOp && targets.count > 0 && page.configOk
-                onClicked: page.guarded("選んだ操作", function () { page.runSelected(false) })
+                onClicked: page.guarded("選んだ操作", function () { page.runSelected() })
             }
             SqlControls.UiButton {
                 objectName: "stopButton"
@@ -614,6 +611,8 @@ Page {
                             }
                             Text {
                                 width: logView.width - 150
+                                objectName: "logMessage"
+                                textFormat: Text.PlainText
                                 text: msg
                                 color: parent.tone
                                 wrapMode: Text.Wrap
@@ -645,12 +644,6 @@ Page {
         }
     }
     SqlDialogs.PreviewDialog { id: previewDialog; objectName: "previewDialog"; backend: page.backend }
-    SqlDialogs.ConfirmDialog {
-        id: largeDialog
-        objectName: "largeConfirm"
-        onConfirmed: page.startRun(true)
-        onCancelled: page.log("WARN", "選んだ操作を取りやめました")
-    }
     FileDialog {
         id: exportDialog
         title: "Excel に書き出し"

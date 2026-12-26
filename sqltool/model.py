@@ -39,17 +39,21 @@ class ObjName:
     def display(self) -> str:
         return f"{self.db}.{self.schema}.{self.name}"
 
+    def key(self) -> tuple[str, str, str]:
+        """同じオブジェクトかを比べる値。大文字と小文字は区別しない。"""
+        return self.db.casefold(), self.schema.casefold(), self.name.casefold()
+
     def file_stem(self) -> str:
         return _BAD_FILE_CHARS.sub("_", self.display())
 
 
-def unbracket(s: str) -> str:
-    """表示用。角かっこを外し、]] は ] に戻す。"""
-    return re.sub(
-        r"\[((?:[^\]]|\]\])*)\]",
-        lambda m: m.group(1).replace("]]", "]"),
-        s or "",
-    ).strip()
+def unused_path(path: Path) -> Path:
+    """まだ無いファイル名。あれば _2、_3… を付ける。退避や抽出を、後の行のもので上書きしないため。"""
+    out, n = path, 1
+    while out.exists():
+        n += 1
+        out = path.with_name(f"{path.stem}_{n}{path.suffix}")
+    return out
 
 
 def _finish(chars: list[tuple[str, bool]], bracketed: bool) -> str:
@@ -168,13 +172,14 @@ class Server:
     server: str
     production: bool = False
     trust_server_certificate: bool = False
+    # 行を消すと連鎖して消える表が無いことを、管理者に確かめてある（ツールの権限では確かめられないとき用）
+    cascade_checked: bool = False
 
 
 @dataclass
 class AppConfig:
     sources: list[Server] = field(default_factory=list)
     targets: list[Server] = field(default_factory=list)
-    large_table_rows: int = 1000000
 
 
 def _bool(d: dict, key: str, where: str, path: Path) -> bool:
@@ -200,6 +205,7 @@ def _servers(data: dict, key: str, path: Path) -> list[Server]:
             server=server,
             production=_bool(d, "production", where, path),
             trust_server_certificate=_bool(d, "trust_server_certificate", where, path),
+            cascade_checked=_bool(d, "cascade_checked", where, path),
         ))
     return out
 
@@ -214,20 +220,17 @@ def load_config(path: Path) -> AppConfig:
         raise ConfigError(f"{path.name} の JSON が正しくありません: {e}") from e
     if not isinstance(data, dict):
         raise ConfigError(f"{path.name} の形が正しくありません（最上位はオブジェクト）")
-    rows = data.get("large_table_rows", 1000000)
-    if isinstance(rows, bool) or not isinstance(rows, int) or rows <= 0:
-        raise ConfigError(f"{path.name} の large_table_rows は正の整数で書いてください")
     return AppConfig(
         sources=_servers(data, "sources", path),
         targets=_servers(data, "targets", path),
-        large_table_rows=rows,
     )
 
 
 # ---- rows ------------------------------------------------------------------
 
 _HEADERS = ["移行元（DB.スキーマ.オブジェクト）", "移行先（省略時は移行元と同じ名前）", "前方一致（○）"]
-_TRUE = {"○", "1", "TRUE", "Y", "YES"}
+_TRUE = {"○", "〇", "◯", "1", "TRUE", "Y", "YES"}  # 日本語入力の「まる」は、○（記号）のほかに 〇・◯ も出る
+_FALSE = {"", "×", "0", "FALSE", "N", "NO"}
 
 
 @dataclass
@@ -241,17 +244,26 @@ def _text(v) -> str:
     return "" if v is None else str(v).strip()
 
 
+def _prefix_mark(v, line: int) -> bool:
+    mark = _text(v)
+    if mark.upper() in _TRUE:
+        return True
+    if mark.upper() in _FALSE:
+        return False
+    raise ValueError(f"{line} 行目：前方一致の印「{mark}」を読めません（○ か空欄にしてください）")
+
+
 def read_excel(path: Path) -> list[TargetRow]:
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
         ws = wb.worksheets[0]
         out = []
-        for row in ws.iter_rows(min_row=2, max_col=3, values_only=True):
+        for line, row in enumerate(ws.iter_rows(min_row=2, max_col=3, values_only=True), 2):
             cells = list(row) + [None] * (3 - len(row))
             src, dst = _text(cells[0]), _text(cells[1])
             if not src and not dst:
                 continue
-            out.append(TargetRow(src, dst, _text(cells[2]).upper() in _TRUE))
+            out.append(TargetRow(src, dst, _prefix_mark(cells[2], line)))
         return out
     finally:
         wb.close()

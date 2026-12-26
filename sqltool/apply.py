@@ -25,7 +25,7 @@ def _dst_target(dst_conn, t: Target) -> Target | None:
     row = _dst_row(dst_conn, t)
     if not row or row[1].strip() not in KINDS:
         return None
-    return Target(t.dst, t.dst, KINDS[row[1].strip()], row[0], None, False, False, [])
+    return Target(t.dst, t.dst, KINDS[row[1].strip()], row[0], None, False, [])
 
 
 def current_script(dst_conn, t: Target) -> str | None:
@@ -43,7 +43,7 @@ def missing_principals(dst_conn, perms: list[Permission]) -> list[str]:
 
 
 def _write_backup(folder: Path, t: Target, text: str) -> Path:
-    path = Path(folder) / "backup" / f"{t.dst.file_stem()}.sql"
+    path = model.unused_path(Path(folder) / "backup" / f"{t.dst.file_stem()}.sql")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8-sig", newline="")
     return path
@@ -156,6 +156,9 @@ def _apply(src_conn, dst_conn, t, folder, dry_run, name, msgs) -> Outcome:
                 f"（{catalog.grant_sql(p, t.dst.two_part())}）")
 
     pre = [("WARN", skipped_warn(p)) for p in st.src_perms if p.grantee in st.missing]
+    skipped = catalog.unsupported_indexes(src_conn, t)
+    if skipped:
+        pre.append(("WARN", f"{name}：未対応の索引は作りません（{'、'.join(skipped)}）"))
     if st.foreign:
         dst_conn.rollback()
         return Outcome("error", pre + [(

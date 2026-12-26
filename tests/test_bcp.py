@@ -10,12 +10,12 @@ from sqltool.model import ObjName, Server
 
 def test_out_cmd():
     cmd = transfer.out_cmd(Server("srv"), ObjName("D", "dbo", "T"), Path("a.bcp"))
-    assert cmd == ["bcp", "[D].[dbo].[T]", "out", "a.bcp", "-n", "-T", "-S", "srv"]
+    assert cmd == ["bcp", "[D].[dbo].[T]", "out", "a.bcp", "-N", "-T", "-S", "srv"]
 
 
 def test_in_cmd():
     cmd = transfer.in_cmd(Server("srv"), "##swap_x", Path("a.bcp"))
-    assert cmd == ["bcp", "tempdb..##swap_x", "in", "a.bcp", "-n", "-E", "-T", "-S", "srv"]
+    assert cmd == ["bcp", "tempdb..##swap_x", "in", "a.bcp", "-N", "-E", "-T", "-S", "srv"]
 
 
 def test_trust_adds_u():
@@ -30,8 +30,23 @@ def test_run_error_has_tail():
         transfer.run_bcp(cmd, threading.Event())
 
 
-def test_run_ok():
-    transfer.run_bcp([sys.executable, "-c", "pass"], threading.Event())
+def test_run_returns_the_number_of_rows():
+    assert transfer.run_bcp([sys.executable, "-c", "print('12 rows copied.')"], threading.Event()) == 12
+
+
+def test_run_without_a_row_count_is_an_error():
+    with pytest.raises(transfer.BcpError, match="行数を読めません"):
+        transfer.run_bcp([sys.executable, "-c", "print('done')"], threading.Event())
+
+
+@pytest.mark.parametrize("text, rows", [
+    ("Starting copy...\r\n1000 rows sent to SQL Server. Total sent: 1000\r\n\r\n1234 rows copied.\r\n"
+     "Network packet size (bytes): 4096\r\nClock Time (ms.) Total     : 1", 1234),
+    ("コピーを開始しています...\n\n1234 行コピーされました。\nネットワーク パケット サイズ (バイト): 4096", 1234),
+    ("0 rows copied.", 0),
+    ("", None)])
+def test_copied_rows(text, rows):
+    assert transfer.copied_rows(text) == rows
 
 
 def test_run_cancel_kills():

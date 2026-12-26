@@ -8,7 +8,7 @@ from sqltool.model import ObjName, TargetRow, parse_name
 
 def _t(name, kind, oid, db="D"):
     n = ObjName(db, "dbo", name)
-    return Target(n, n, kind, oid, None, False, False, [])
+    return Target(n, n, kind, oid, None, False, [])
 
 
 def _k(t):
@@ -51,10 +51,10 @@ def test_resolve_kinds_rows_flags(src_conn):
     assert errors == []
     by = {t.src.name: t for t in targets}
     fee = by["Fee"]
-    assert (fee.kind, fee.rows, fee.has_identity, fee.has_trigger) == ("表", 10, True, False)
+    assert (fee.kind, fee.rows, fee.has_identity) == ("表", 10, True)
     assert fee.columns == ["FeeId", "Amount", "Note"]
-    assert by["Log_T"].has_trigger is True and by["Log_T"].has_identity is False
-    assert by["v_Fee"].kind == "ビュー" and by["v_Fee"].rows is None and by["v_Fee"].columns == []
+    assert by["Log_T"].has_identity is False
+    assert by["v_Fee"].kind == "ビュー" and by["v_Fee"].rows is None and by["v_Fee"].columns == ["FeeId", "Amount"]
     assert by["usp_Fee"].kind == "プロシージャ"
     assert by["fn_Rate"].kind == "関数"
     assert by["tr_Log_T"].kind == "トリガー"
@@ -92,13 +92,29 @@ def test_not_found_message(src_conn):
 
 @pytest.mark.db
 def test_duplicates_keep_first_and_unsupported(src_conn):
+    warns = []
     targets, errors = catalog.resolve(src_conn, [
-        TargetRow("SqltoolA.dbo.Fee_", prefix=True), TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.X"),
+        TargetRow("SqltoolA.dbo.Fee_", prefix=True), TargetRow("SqltoolA.dbo.fee_detail", "sqltoola.dbo.Fee_Detail"),
         TargetRow("SqltoolA.dbo.PK_Fee"),
-    ])
+    ], warns.append)
     assert [t.src.name for t in targets] == ["Fee_Detail"]
     assert targets[0].dst == targets[0].src
     assert errors == ["SqltoolA.dbo.PK_Fee：対応していない種類です（PK）"]
+    assert warns == ["SqltoolA.dbo.Fee_Detail：同じ行が 2 つあるため、後の行を使いません"]
+
+
+@pytest.mark.db
+def test_duplicate_source_with_two_targets_is_error(src_conn):
+    # どちらの移行先が正しいか分からないので、先の行も流さない。3 つ目からは何も言わない
+    warns = []
+    targets, errors = catalog.resolve(src_conn, [
+        TargetRow("SqltoolA.dbo.Fee_", prefix=True), TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.X"),
+        TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.Y"), TargetRow("SqltoolA.dbo.Fee_Detail"),
+        TargetRow("SqltoolA.dbo.Price"),
+    ], warns.append)
+    assert [t.src.name for t in targets] == ["Price"]
+    assert errors == ["SqltoolA.dbo.Fee_Detail：移行先の違う行が 2 つあります"]
+    assert warns == []
 
 
 @pytest.mark.db
@@ -128,7 +144,8 @@ class _Cur:
 
     def execute(self, sql, *args):
         self.sql = sql
-        if self.conn.fail_on and self.conn.fail_on in sql:
+        if (self.conn.fail_on and self.conn.fail_on in sql
+                and (self.conn.fail_ids is None or (args and args[0] in self.conn.fail_ids))):
             raise pyodbc.Error("42000", "[42000] 読めません")
         return self
 
@@ -139,8 +156,8 @@ class _Cur:
 
 
 class _Conn:
-    def __init__(self, rows=(), fail_on=None):
-        self.rows, self.fail_on = rows, fail_on
+    def __init__(self, rows=(), fail_on=None, fail_ids=None):
+        self.rows, self.fail_on, self.fail_ids = rows, fail_on, fail_ids
 
     def cursor(self):
         return _Cur(self)
@@ -162,8 +179,43 @@ def test_resolve_query_failure_is_not_a_connect_failure():
 
 
 def test_resolve_one_object_failure_does_not_abort():
-    rows = [("D", "dbo", "T1", "U ", 1, 5, 0, 0), ("D", "dbo", "V1", "V ", 2, None, 0, 0)]
-    conn = _Conn(rows=rows, fail_on="ORDER BY column_id")  # 表の列を読むところだけ失敗
+    rows = [("D", "dbo", "T1", "U ", 1, 5, 0), ("D", "dbo", "V1", "V ", 2, None, 0)]
+    conn = _Conn(rows=rows, fail_on="ORDER BY column_id", fail_ids={1})  # 表 T1 の列を読むところだけ失敗
     targets, errors = catalog.resolve(lambda db: conn, [TargetRow("D.dbo.X", prefix=True)])
     assert [t.src.name for t in targets] == ["V1"]
+    assert targets[0].columns == ["a"]  # ビューも列を読む
     assert errors == ["D.dbo.T1：移行元のカタログを読めません：[42000] 読めません"]
+
+
+@pytest.mark.db
+def test_resolve_view_has_columns(src_conn):
+    targets, errors = catalog.resolve(src_conn, [TargetRow("SqltoolA.dbo.v_Memo")])
+    assert errors == []
+    assert targets[0].kind == "ビュー" and targets[0].columns == ["MemoId", "Body", "BodyLen", "Ver"]
+    assert targets[0].dst_kind is None
+
+
+@pytest.mark.db
+def test_dst_info_kinds_and_flags(dst_conn):
+    c = dst_conn("SqltoolA")
+    assert catalog.dst_info(c, parse_name("SqltoolA.dbo.v_FeeAll")) == ("ビュー", True, True)
+    assert catalog.dst_info(c, parse_name("SqltoolA.dbo.Log_T")) == ("表", False, True)
+    assert catalog.dst_info(c, parse_name("SqltoolA.dbo.Fee")) == ("表", True, False)
+    assert catalog.dst_info(c, parse_name("SqltoolA.dbo.nosuch")) == (None, False, False)
+
+
+@pytest.mark.db
+def test_count_rows_on_view(src_conn):
+    assert catalog.count_rows(src_conn("SqltoolA"), parse_name("SqltoolA.dbo.v_Memo")) == 3
+
+
+@pytest.mark.db
+def test_view_base_finds_the_one_table(dst_conn):
+    c = dst_conn("SqltoolA")
+    assert catalog.view_base(c, parse_name("SqltoolA.dbo.v_Memo")) == ObjName("SqltoolA", "dbo", "Memo")
+    cur = c.cursor()
+    cur.execute("EXECUTE AS USER = 'sqltool_viewonly'")  # ビューにだけ権限があっても引ける
+    try:
+        assert catalog.view_base(c, parse_name("SqltoolA.dbo.v_FeeAll")) == ObjName("SqltoolA", "dbo", "Fee")
+    finally:
+        cur.execute("REVERT")

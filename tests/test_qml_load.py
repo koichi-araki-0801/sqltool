@@ -3,6 +3,7 @@ from PySide6.QtCore import Property, QMetaObject, QObject, Q_ARG, Q_RETURN_ARG, 
 import pytest
 
 from sqltool.main import create_engine, resource_dir
+from sqltool.model import parse_name
 
 BAD = (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg)
 
@@ -13,7 +14,6 @@ class FakeBackend(QObject):
     progress = Signal(int, int, str)
     finished = Signal(int, int, int, int, bool)
     previewReady = Signal("QVariantMap")
-    needsLargeConfirm = Signal(int, int)
     runningChanged = Signal()
 
     def __init__(self, config_error="", targets=None):
@@ -22,6 +22,7 @@ class FakeBackend(QObject):
         self._targets = targets if targets is not None else [{"server": "DST", "production": False}]
         self._running = False
         self.calls: list[tuple] = []
+        self.diff = ["- a", "+ b"]
 
     @Property("QVariantList", constant=True)
     def sources(self):
@@ -87,11 +88,11 @@ class FakeBackend(QObject):
     @Slot(int, result="QVariantList")
     def diffLines(self, index):
         self.calls.append(("diffLines", index))
-        return ["- a", "+ b"]
+        return self.diff
 
-    @Slot(int, int, "QVariantList", "QVariantMap", str, bool, result=bool)
-    def start(self, src, dst, rows, ops, out, confirm):
-        self.calls.append(("start", src, dst, rows, ops, out, confirm))
+    @Slot(int, int, "QVariantList", "QVariantMap", str, result=bool)
+    def start(self, src, dst, rows, ops, out):
+        self.calls.append(("start", src, dst, rows, ops, out))
         return True
 
     @Slot()
@@ -170,25 +171,19 @@ def test_config_error_disables_run_and_logs(qtbot, qtlog):
     assert [r.message for r in qtlog.records if r.type in BAD] == []
 
 
-def test_run_starts_backend_and_large_confirm_restarts(qtbot):
+def test_run_starts_backend(qtbot):
     backend = FakeBackend()
     _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["[D].[dbo].[T]", "", True])
     _find(root, "runButton").clicked.emit()
     starts = [c for c in backend.calls if c[0] == "start"]
     assert len(starts) == 1
-    _, src, dst, rows, ops, out, confirm = starts[0]
-    assert (src, dst, out, confirm) == (0, 0, "C:\\out", False)
+    _, src, dst, rows, ops, out = starts[0]
+    assert (src, dst, out) == (0, 0, "C:\\out")
     assert rows == [["", "", False], ["D.dbo.T", "", True]]  # 起動時の空の行も送る（行の番号を表とそろえる）
     assert ops == {"extract": True, "apply": False, "swap": False, "delete": False, "dryRun": True}
 
-    backend.needsLargeConfirm.emit(2, 1000000)
-    dialog = _find(root, "largeConfirm")
-    assert dialog.property("opened") or dialog.property("visible")
-    assert dialog.property("title") == "2 個の表が 1000000 行を超えています。続けますか？"
-    _call(dialog, "decide", True)
-    starts = [c for c in backend.calls if c[0] == "start"]
-    assert len(starts) == 2 and starts[1][6] is True and starts[1][3] == rows
+    assert _find(root, "largeConfirm") is None
 
 
 def test_run_without_ops_warns(qtbot):
@@ -196,7 +191,7 @@ def test_run_without_ops_warns(qtbot):
     _, _, root = _load(qtbot, backend)
     _call(root, "addRow", ["D.dbo.T", "", False])
     _find(root, "opExtract").setProperty("checked", False)
-    _call(root, "runSelected", False)
+    _call(root, "runSelected")
     assert ("WARN", "操作を 1 つ以上選んでください") in _logged(backend)
     assert not [c for c in backend.calls if c[0] == "start"]
 
@@ -204,7 +199,7 @@ def test_run_without_ops_warns(qtbot):
 def test_progress_finished_and_cancel(qtbot):
     backend = FakeBackend()
     _, _, root = _load(qtbot, backend)
-    _call(root, "runSelected", False)  # start が True を返したので実行中（runActive）
+    _call(root, "runSelected")  # start が True を返したので実行中（runActive）
     backend.set_running(True)
     assert _find(root, "stopButton").property("visible") is True
     backend.progress.emit(2, 5, "反映 D.dbo.T")
@@ -246,10 +241,10 @@ def test_preview_rows_show_warning_badges(qtbot, qtlog):
     backend = FakeBackend()
     _, _, root = _load(qtbot, backend)
     item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
-            "columnsDiffer": True, "tableDiffers": True, "identity": True, "large": True,
+            "columnsDiffer": True, "tableDiffers": True, "identity": True,
             "missingPrincipals": ["role_read", "u1"], "error": ""}
     bad = {"src": "SRC : D.dbo.v", "dst": "DST : D.dbo.v", "kind": "ビュー", "rows": -1, "diff": "",
-           "columnsDiffer": False, "tableDiffers": False, "identity": False, "large": False,
+           "columnsDiffer": False, "tableDiffers": False, "identity": False,
            "missingPrincipals": [], "error": "接続できません"}
     plain = dict(bad, error="", diff="同じ")
     backend.previewReady.emit({"ok": True, "error": "", "items": [item, bad, plain]})
@@ -257,7 +252,7 @@ def test_preview_rows_show_warning_badges(qtbot, qtlog):
     qtbot.wait(100)
     items = _items_under(dialog.property("contentItem"))
     texts = [i.property("text") for i in items if type(i).__name__ != "QQuickText" and i.property("text") is not None]
-    for want in ("列が違う", "表の定義が違う（反映しません）", "IDENTITY あり", "大きい表",
+    for want in ("列が違う", "表の定義が違う（反映しません）", "IDENTITY あり",
                  "移行先に無い権限の相手 2 件", "エラー", "エラー 1"):
         assert want in texts, want
     assert any(i.property("text") == "接続できません" and i.property("visible") for i in items)
@@ -269,7 +264,7 @@ def test_preview_rows_show_warning_badges(qtbot, qtlog):
 def test_close_while_running_cancels_then_closes(qtbot):
     backend = FakeBackend()
     _, window, root = _load(qtbot, backend)
-    _call(root, "runSelected", False)
+    _call(root, "runSelected")
     backend.set_running(True)
     window.close()
     assert window.property("visible") is True
@@ -299,8 +294,8 @@ def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):
     _find(root, "previewButton").clicked.emit()
     assert [c[0] for c in backend.calls].count("preview") == 1
     item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
-            "columnsDiffer": True, "large": True, "missingPrincipals": ["role_read"], "error": ""}
-    bad = dict(item, diff="", error="接続できません", columnsDiffer=False, large=False, missingPrincipals=[])
+            "columnsDiffer": True, "missingPrincipals": ["role_read"], "error": ""}
+    bad = dict(item, diff="", error="接続できません", columnsDiffer=False, missingPrincipals=[])
     backend.previewReady.emit({"ok": True, "error": "", "items": [item, bad]})
     dialog = _find(root, "previewDialog")
     assert dialog.property("opened") or dialog.property("visible")
@@ -314,11 +309,41 @@ def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):
 @pytest.mark.parametrize("given,want", [
     ("[TrustDB].[dbo].[usp_Fee]", "TrustDB.dbo.usp_Fee"),
     ("[a]]b].dbo.t", "a]b.dbo.t"),
-    ("[My.DB].[dbo].[t]", "[My.DB].dbo.t"),  # 点を含む部分は角かっこを残す（外すと分け方が変わる）
+    # 外すと別の名前になる部分は、角かっこを残す（点・角かっこ・前後の空白）
+    ("[My.DB].[dbo].[t]", "[My.DB].dbo.t"),
+    ("DB.dbo.[x[1]]]", "DB.dbo.[x[1]]]"),
+    ("DB.dbo.[ a ]", "DB.dbo.[ a ]"),
 ])
-def test_unbracket_keeps_parts_with_dots(qtbot, given, want):
+def test_unbracket_keeps_the_name(qtbot, given, want):
     _, _, root = _load(qtbot, FakeBackend())
-    assert _call(root, "unbracket", given) == want
+    got = _call(root, "unbracket", given)
+    assert got == want
+    assert parse_name(got) == parse_name(given)
+
+
+def test_sql_is_shown_as_plain_text(qtbot):
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    # 書式付きとして読むと、「a<b AND c>」がタグとみなされて画面から消える
+    sql = "+   WHERE a<b AND c>d"
+    backend = FakeBackend()
+    backend.diff = [sql]
+    _, _, root = _load(qtbot, backend)
+    backend.log.emit("ERROR", sql)
+    item = {"src": "S : D.dbo.T", "dst": "S : D.dbo.T<b>", "kind": "表", "rows": 5, "diff": "違う",
+            "columnsDiffer": False, "missingPrincipals": [], "error": "a<b> の誤り"}
+    backend.previewReady.emit({"ok": True, "error": "", "items": [item]})
+    dialog = _find(root, "previewDialog")
+    _call(dialog, "select", 0)
+    qtbot.wait(100)
+    names = {"logMessage", "diffTitle", "previewError", "previewSrc", "previewDst", "diffLine"}
+    texts = [t for top in (root, dialog.property("contentItem")) for t in _items_under(top)
+             if t.objectName() in names]
+    assert {t.objectName() for t in texts} == names
+    # textFormat の型は Python へ渡せないので、QML の式として比べる
+    formats = {t.objectName(): QQmlExpression(qmlContext(t), t, "textFormat === Text.PlainText").evaluate()[0]
+               for t in texts}
+    assert formats == dict.fromkeys(names, True)
+    assert [t.property("text") for t in texts if t.objectName() == "diffLine"] == [sql]
 
 
 def test_template_button_uses_save_template(qtbot, qtlog):
@@ -388,12 +413,8 @@ def test_page_in_a_host_tab_opens_dialogs_and_asks_before_closing(qtbot, qtlog):
     assert ("INFO", "起動しました") in _logged(backend)
 
     # 窓が無いと Popup は黙って開かない。統合先の窓の中では開くこと
-    backend.needsLargeConfirm.emit(2, 1000000)
-    large = _find(page, "largeConfirm")
-    qtbot.waitUntil(lambda: large.property("opened") is True, timeout=2000)
-    _call(large, "decide", False)
     item = {"src": "SRC : D.dbo.T", "dst": "DST : D.dbo.T", "kind": "表", "rows": 5, "diff": "違う",
-            "columnsDiffer": False, "large": False, "missingPrincipals": [], "error": ""}
+            "columnsDiffer": False, "missingPrincipals": [], "error": ""}
     backend.previewReady.emit({"ok": True, "error": "", "items": [item]})
     preview = _find(page, "previewDialog")
     qtbot.waitUntil(lambda: preview.property("opened") is True, timeout=2000)
@@ -403,7 +424,7 @@ def test_page_in_a_host_tab_opens_dialogs_and_asks_before_closing(qtbot, qtlog):
 
     # 閉じる前の問い合わせ：止まっていれば true。処理中なら中止を出して false、止まったら closeAllowed
     assert _call(page, "requestClose") is True
-    _call(page, "runSelected", False)
+    _call(page, "runSelected")
     backend.set_running(True)
     assert _call(page, "requestClose") is False
     assert _call(page, "requestClose") is False  # 2 回目は中止もログも重ねない

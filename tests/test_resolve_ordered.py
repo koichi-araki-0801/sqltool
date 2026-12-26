@@ -10,7 +10,7 @@ from sqltool.catalog import Target
 
 def _target(name: str, oid: int) -> Target:
     n = parse_name(name)
-    return Target(src=n, dst=n, kind="プロシージャ", object_id=oid, rows=None, has_identity=False, has_trigger=False, columns=[])
+    return Target(src=n, dst=n, kind="プロシージャ", object_id=oid, rows=None, has_identity=False, columns=[])
 
 
 class _Conns:
@@ -20,7 +20,7 @@ class _Conns:
 
 def test_dependency_read_denied_keeps_input_order_and_warns(monkeypatch):
     targets = [_target("udb.u02.b", 2), _target("udb.u02.a", 1)]
-    monkeypatch.setattr(catalog, "resolve", lambda conn_for, rows: (targets, []))
+    monkeypatch.setattr(catalog, "resolve", lambda conn_for, rows, warn=None: (targets, []))
 
     def denied(conn, ids):
         raise pyodbc.ProgrammingError("42000", "[42000] SELECT 権限がオブジェクト 'sql_expression_dependencies' で拒否されました。 (229)")
@@ -35,7 +35,7 @@ def test_dependency_read_denied_keeps_input_order_and_warns(monkeypatch):
 
 def test_without_order_never_reads_dependencies(monkeypatch):
     targets = [_target("udb.u02.b", 2), _target("udb.u02.a", 1)]
-    monkeypatch.setattr(catalog, "resolve", lambda conn_for, rows: (targets, []))
+    monkeypatch.setattr(catalog, "resolve", lambda conn_for, rows, warn=None: (targets, []))
 
     def must_not_read(conn, ids):
         raise AssertionError("依存を読んだ")
@@ -58,7 +58,7 @@ def test_start_reads_dependencies_only_with_apply(monkeypatch):
     monkeypatch.setattr(jobs, "resolve_ordered", fake_resolve)
     rows = [["D.dbo.Fee", "", False]]
     for apply in (False, True):
-        jobs.start(lambda *a: None, Server("S"), Server("T"), rows, _ops(apply), Path("."), 0, False,
+        jobs.start(lambda *a: None, Server("S"), Server("T"), rows, _ops(apply), Path("."),
                    lambda k, m: None, lambda *a: None, lambda: False)
     assert seen == [False, True]
 
@@ -70,13 +70,13 @@ def test_preview_does_not_read_dependencies(monkeypatch):
         seen.append(order)
         return [], 0
     monkeypatch.setattr(jobs, "resolve_ordered", fake_resolve)
-    jobs.preview(lambda *a: None, Server("S"), Server("T"), [["D.dbo.Fee", "", False]], 0, lambda k, m: None)
+    jobs.preview(lambda *a: None, Server("S"), Server("T"), [["D.dbo.Fee", "", False]], lambda k, m: None)
     assert seen == [False]
 
 
 def test_cycle_with_order_warns_and_keeps_input_order(monkeypatch):
     targets = [_target("D.dbo.b", 2), _target("D.dbo.a", 1)]
-    monkeypatch.setattr(catalog, "resolve", lambda conn_for, rows: (targets, []))
+    monkeypatch.setattr(catalog, "resolve", lambda conn_for, rows, warn=None: (targets, []))
     monkeypatch.setattr(catalog, "load_dependencies", lambda conn, ids: {("D", 1): {("D", 2)}, ("D", 2): {("D", 1)}})
     logs = []
     ordered, _ = jobs.resolve_ordered(_Conns(), [], lambda k, m: logs.append((k, m)), order=True)

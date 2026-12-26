@@ -1,6 +1,6 @@
 // sqltool の小さな部品（ボタン・入力欄・バッジ・アイコン・区画など）。各部品は inline component で、
 // 外からは SqlControls.UiButton のように使う。同じファイルの中では部品どうしを名前だけで参照する。
-// UiButton・UiTextField・UiBadge・Icon・FocusRing・SegmentedToggle・ThemeToggle・Card は自前ポータル（SelfPortal）
+// UiButton・UiTextField・UiBadge・Icon・FocusRing・SegmentedToggle・ThemeToggle は自前ポータル（SelfPortal）
 // の部品の写しから始めたが、ここに寄せたので写し元とは同期しない。
 import QtQuick
 import QtQuick.Controls.Basic
@@ -446,50 +446,8 @@ QtObject {
         FocusRing { target: root; kind: "soft"; targetRadius: 9 }
     }
 
-    // カード。本体は普通の Rectangle（地と境界線と角丸）。影は本体の後ろの別の Item に付け、
-    // 本体を layer にしない（ソフトウェア描画で影が消えてもカードは残る）。
-    component Card: Item {
-        id: root
-        default property alias content: body.data
-        property alias padding: body.padding
-        implicitWidth: body.implicitWidth
-        implicitHeight: body.implicitHeight
-
-        Rectangle {
-            id: shadowSource
-            anchors.fill: parent
-            radius: Theme.radiusXl
-            color: Theme.card
-            visible: false
-        }
-        MultiEffect {
-            anchors.fill: parent
-            source: shadowSource
-            shadowEnabled: true
-            shadowColor: Theme.dark ? "#000000" : "#3c4250"
-            shadowOpacity: Theme.dark ? 0.5 : 0.12
-            shadowBlur: 0.6
-            shadowVerticalOffset: 4
-        }
-        Rectangle {
-            objectName: "card"
-            anchors.fill: parent
-            radius: Theme.radiusXl
-            color: Theme.card
-            border.color: Theme.border
-            border.width: 1
-            Column {
-                id: body
-                property int padding: 22
-                anchors.fill: parent
-                anchors.margins: padding
-                spacing: 18
-            }
-        }
-    }
-
-    // 区画。見た目は Card（card の地・枠・角丸 16・影）と同じで、題名と、中身に合わせた高さを持つ。
-    // Card は高さを外から決める作りなので、Layout の中で中身の高さに合わせられるよう別に作った。
+    // 区画。card の地・枠・角丸 16・影に、題名と、中身に合わせた高さを持つ。影は本体の後ろの別の Item に付け、
+    // 本体を layer にしない（ソフトウェア描画で影が消えても区画は残る）。
     component Section: Item {
         id: root
         property string title: ""
