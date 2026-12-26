@@ -3,6 +3,7 @@ from PySide6.QtCore import Property, QMetaObject, QObject, Q_ARG, Q_RETURN_ARG, 
 import pytest
 
 from sqltool.main import create_engine, resource_dir
+from sqltool.model import parse_name
 
 BAD = (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg)
 
@@ -307,11 +308,16 @@ def test_preview_ready_opens_dialog_and_reads_diff(qtbot, qtlog):
 @pytest.mark.parametrize("given,want", [
     ("[TrustDB].[dbo].[usp_Fee]", "TrustDB.dbo.usp_Fee"),
     ("[a]]b].dbo.t", "a]b.dbo.t"),
-    ("[My.DB].[dbo].[t]", "[My.DB].dbo.t"),  # 点を含む部分は角かっこを残す（外すと分け方が変わる）
+    # 外すと別の名前になる部分は、角かっこを残す（点・角かっこ・前後の空白）
+    ("[My.DB].[dbo].[t]", "[My.DB].dbo.t"),
+    ("DB.dbo.[x[1]]]", "DB.dbo.[x[1]]]"),
+    ("DB.dbo.[ a ]", "DB.dbo.[ a ]"),
 ])
-def test_unbracket_keeps_parts_with_dots(qtbot, given, want):
+def test_unbracket_keeps_the_name(qtbot, given, want):
     _, _, root = _load(qtbot, FakeBackend())
-    assert _call(root, "unbracket", given) == want
+    got = _call(root, "unbracket", given)
+    assert got == want
+    assert parse_name(got) == parse_name(given)
 
 
 def test_template_button_uses_save_template(qtbot, qtlog):

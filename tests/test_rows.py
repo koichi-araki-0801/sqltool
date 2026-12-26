@@ -38,10 +38,17 @@ def _book(tmp_path, data):
 
 
 def test_prefix_truthy_values(tmp_path):
-    vals = ["○", 1, "true", "Y", "yes", "×", None]
+    vals = ["○", "〇", "◯", 1, "true", "Y", "yes", "×", 0, "FALSE", "n", "no", None]
     p = _book(tmp_path, [[f"A.dbo.t{i}", None, v] for i, v in enumerate(vals)])
     got = [r.prefix for r in read_excel(p)]
-    assert got == [True, True, True, True, True, False, False]
+    assert got == [True] * 7 + [False] * 6
+
+
+def test_prefix_unknown_mark_names_the_row(tmp_path):
+    # 読めない印を「前方一致でない」と読むと、1 件だけの対象として黙って流れてしまう
+    p = _book(tmp_path, [["A.dbo.t", None, "○"], ["A.dbo.u", None, "?"]])
+    with pytest.raises(ValueError, match=r"^3 行目：前方一致の印「\?」を読めません（○ か空欄にしてください）$"):
+        read_excel(p)
 
 
 def test_skips_blank_rows(tmp_path):

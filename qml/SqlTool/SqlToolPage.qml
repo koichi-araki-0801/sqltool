@@ -51,10 +51,11 @@ Page {
         logView.positionViewAtEnd()
     }
     // SQL Server の角かっこ（[TrustDB].[dbo].[usp_Fee]）を外す。]] は ] に戻す。
-    // 点を含む部分（[My.DB]）は外すと分け方が変わるので、角かっこのまま残す（実行のときに backend が分ける）
+    // 点・角かっこ・前後の空白を含む部分（[My.DB]・[x[1]]]・[ a ]）は、外すと別の名前になるので、そのまま残す
+    // （実行のときに backend が分ける）
     function unbracket(s) {
         return (s || "").replace(/\[((?:[^\]]|\]\])*)\]/g, function (m, inner) {
-            return inner.indexOf(".") >= 0 ? m : inner.replace(/\]\]/g, "]")
+            return /[.\[]|^\s|\s$/.test(inner) ? m : inner.replace(/\]\]/g, "]")
         }).trim()
     }
     // 名前の先頭（DB）。角かっこの外の最初の点までを返す（[My.DB].dbo.t なら [My.DB]）。点が無ければ ""

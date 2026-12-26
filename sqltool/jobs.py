@@ -44,10 +44,6 @@ def _same_server(a: Server, b: Server) -> bool:
     return a.server.strip().casefold() == b.server.strip().casefold()
 
 
-def _table_key(n: ObjName) -> tuple[str, str, str]:
-    return n.db.casefold(), n.schema.casefold(), n.name.casefold()
-
-
 def _view_table(t: Target) -> ObjName | None:
     """ビューの行が実際にデータを入れる表（移行先が表ならそれ、ビューならその裏の表）。分からなければ None。"""
     return t.dst if t.dst_kind == "表" else t.dst_base
@@ -55,8 +51,8 @@ def _view_table(t: Target) -> ObjName | None:
 
 def _swaps_itself(t: Target) -> bool:
     """同じサーバーの中で、移行元と移行先が同じ表を指しているか（ビューなら、その裏の表も見る）。"""
-    src = {_table_key(n) for n in (t.src, t.src_base) if n is not None}
-    dst = {_table_key(n) for n in (t.dst, t.dst_base) if n is not None}
+    src = {n.key() for n in (t.src, t.src_base) if n is not None}
+    dst = {n.key() for n in (t.dst, t.dst_base) if n is not None}
     return not src.isdisjoint(dst)
 
 
@@ -65,7 +61,7 @@ def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
     steps: list[Step] = []
     warns: list[tuple[str, str]] = []
     # 同じ実行で同じ表へ 2 回入れると、追加のときに同じ行が 2 回入る。表の行を先に数え、重なるビューは飛ばす
-    swapped = {_table_key(t.dst) for t in targets if ops.swap and t.kind == "表"}
+    swapped = {t.dst.key() for t in targets if ops.swap and t.kind == "表"}
     replaced: set[tuple[str, str, str]] = set()  # これまでの手順が中身を入れ替える移行先
     for t in targets:
         is_view = t.kind == "ビュー"
@@ -84,10 +80,10 @@ def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
             warns.append(("WARN", f"{t.src.display()}：{t.kind}のため入替を飛ばします"))
         elif src is not None and _same_server(src, dst) and _swaps_itself(t):
             warns.append(("WARN", f"{t.dst.display()}：移行元と移行先が同じ表です"))
-        elif into is not None and _table_key(into) in swapped:
+        elif into is not None and into.key() in swapped:
             warns.append(("WARN", f"{t.src.display()}：移行先の表 {into.display()} を同じ実行で入れ替えるため、"
                                   "このビューの入替を飛ばします"))
-        elif ops.delete and _table_key(t.dst) in replaced:
+        elif ops.delete and t.dst.key() in replaced:
             # 後の行の DELETE が、先の行で入れたものを消してしまう
             warns.append(("WARN", f"{t.src.display()}：移行先 {t.dst.display()} を同じ実行で先に入れ替えるため、"
                                   "この行の入替を飛ばします"))
@@ -105,9 +101,9 @@ def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
             if ops.dry_run and t.dst_identity:
                 warns.append(("WARN", f"{t.dst.display()}：dry-run でも IDENTITY の現在値は進みます"))
             steps.append(Step("入替", t))
-        replaced.add(_table_key(t.dst))
+        replaced.add(t.dst.key())
         if into is not None:
-            swapped.add(_table_key(into))  # 後に同じ表へ入れるビューがあれば飛ばす
+            swapped.add(into.key())  # 後に同じ表へ入れるビューがあれば飛ばす
     return steps, warns
 
 
@@ -255,7 +251,7 @@ def resolve_ordered(conns: Conns, rows: list[TargetRow], log: Log, order: bool) 
     """行をオブジェクトに解決し、表→関数→ビュー→プロシージャ→トリガーの順に並べる。order のときだけ依存
     （sys.sql_expression_dependencies）も読んで依存の順にする。順番が効くのはスクリプト反映だけなので、
     ほかでは読まない（読む権限が無い環境もある）。解決できない行は ERROR で出す。(対象, 誤りの数) を返す。"""
-    targets, errors = catalog.resolve(lambda d: conns.get("src", d), rows)
+    targets, errors = catalog.resolve(lambda d: conns.get("src", d), rows, lambda msg: log("WARN", msg))
     for e in errors:
         log("ERROR", e)
     if not targets:

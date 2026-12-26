@@ -92,13 +92,28 @@ def test_not_found_message(src_conn):
 
 @pytest.mark.db
 def test_duplicates_keep_first_and_unsupported(src_conn):
+    warns = []
     targets, errors = catalog.resolve(src_conn, [
-        TargetRow("SqltoolA.dbo.Fee_", prefix=True), TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.X"),
+        TargetRow("SqltoolA.dbo.Fee_", prefix=True), TargetRow("SqltoolA.dbo.fee_detail", "sqltoola.dbo.Fee_Detail"),
         TargetRow("SqltoolA.dbo.PK_Fee"),
-    ])
+    ], warns.append)
     assert [t.src.name for t in targets] == ["Fee_Detail"]
     assert targets[0].dst == targets[0].src
     assert errors == ["SqltoolA.dbo.PK_Fee：対応していない種類です（PK）"]
+    assert warns == ["SqltoolA.dbo.Fee_Detail：同じ行が 2 つあるため、後の行を使いません"]
+
+
+@pytest.mark.db
+def test_duplicate_source_with_two_targets_is_error(src_conn):
+    # どちらの移行先が正しいか分からないので、先の行も流さない。3 つ目があっても誤りは 1 件
+    warns = []
+    targets, errors = catalog.resolve(src_conn, [
+        TargetRow("SqltoolA.dbo.Fee_", prefix=True), TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.X"),
+        TargetRow("SqltoolA.dbo.Fee_Detail", "SqltoolB.dbo.Y"), TargetRow("SqltoolA.dbo.Price"),
+    ], warns.append)
+    assert [t.src.name for t in targets] == ["Price"]
+    assert errors == ["SqltoolA.dbo.Fee_Detail：移行先の違う行が 2 つあります"]
+    assert warns == []
 
 
 @pytest.mark.db

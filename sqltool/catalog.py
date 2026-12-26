@@ -159,12 +159,15 @@ def _driver_message(e: Exception) -> str:
     return str(e)
 
 
-def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
-            rows: list[TargetRow]) -> tuple[list[Target], list[str]]:
+def resolve(src_conn_for: Callable[[str], pyodbc.Connection], rows: list[TargetRow],
+            warn: Callable[[str], None] = lambda msg: None) -> tuple[list[Target], list[str]]:
+    """行をオブジェクトに解決し、(対象, 誤りの文) を返す。同じ移行元が 2 回出たら（前方一致で当たったものを含む）、
+    移行先も同じなら後の方を使わず warn に知らせ、移行先が違えば誤りにしてどちらも使わない。"""
     conns: dict[str, pyodbc.Connection] = {}
     targets: list[Target] = []
     errors: list[str] = []
-    seen: set[Key] = set()
+    seen: dict[Key, Target] = {}
+    conflicts: set[Key] = set()
     for row in rows:
         src = model.parse_name(row.src)
         try:
@@ -194,6 +197,13 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
         for r in found:
             key = (r[0], r[4])
             if key in seen:
+                first = seen[key]
+                dst = model.parse_name(row.dst) if not row.prefix and row.dst.strip() else first.src
+                if dst.key() == first.dst.key():
+                    warn(f"{first.src.display()}：同じ行が 2 つあるため、後の行を使いません")
+                elif key not in conflicts:
+                    conflicts.add(key)
+                    errors.append(f"{first.src.display()}：移行先の違う行が 2 つあります")
                 continue
             try:
                 t = _build(conn, r)
@@ -201,11 +211,11 @@ def resolve(src_conn_for: Callable[[str], pyodbc.Connection],
                 errors.append(f"{ObjName(r[0], r[1], r[2]).display()}：移行元のカタログを読めません："
                               f"{_driver_message(e)}")
                 continue
-            seen.add(key)
+            seen[key] = t
             if not row.prefix and row.dst.strip():
                 t.dst = model.parse_name(row.dst)
             targets.append(t)
-    return targets, errors
+    return [t for t in targets if (t.src.db, t.object_id) not in conflicts], errors
 
 
 def load_dependencies(conn: pyodbc.Connection, object_ids: list[int]) -> dict[Key, set[Key]]:

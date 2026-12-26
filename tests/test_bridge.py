@@ -63,7 +63,7 @@ def logs(bridge):
 def stub_resolve(monkeypatch):
     """resolve が返す対象を差し替える。依存は無し。"""
     box = {"targets": [], "errors": [], "dst_info": {}, "counts": {}}
-    monkeypatch.setattr(catalog, "resolve", lambda conn_for, rows: (
+    monkeypatch.setattr(catalog, "resolve", lambda conn_for, rows, warn=None: (
         [conn_for(t.src.db) and t for t in box["targets"]], list(box["errors"])))
     monkeypatch.setattr(catalog, "load_dependencies", lambda conn, ids: {})
 

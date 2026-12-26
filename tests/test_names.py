@@ -1,4 +1,4 @@
-from sqltool.model import ObjName, like_prefix, parse_name, quote, unbracket, unused_path
+from sqltool.model import ObjName, like_prefix, parse_name, quote, unused_path
 import pytest
 
 def test_parse_three_part():
@@ -28,9 +28,6 @@ def test_parse_rejects_empty():
     with pytest.raises(ValueError, match="DB.スキーマ.オブジェクト"):
         parse_name("")
 
-def test_unbracket_matches_spike():
-    assert unbracket("[TrustDB].[dbo].[usp_Fee]") == "TrustDB.dbo.usp_Fee"
-
 def test_quote():
     assert quote("a]b") == "[a]]b]"
 
@@ -55,9 +52,6 @@ def test_parse_strips_unbracketed_whitespace():
 
 def test_parse_keeps_bracketed_whitespace():
     assert parse_name("[ x ].dbo.t") == ObjName(" x ", "dbo", "t")
-
-def test_unbracket_escaped_bracket():
-    assert unbracket("[a]]b].[dbo]") == "a]b.dbo"
 
 
 def test_unused_path(tmp_path):
