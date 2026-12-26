@@ -67,9 +67,9 @@ euc-poc（EUC 生産性基盤 PoC）の統制とは無関係の独立したツ�
 
 本番のサーバーには作業表を作る権限が無いため、作業表は tempdb のグローバル一時表に置く（`CREATE TABLE` の権限が無くても作れる）。
 
-1. 移行元から `bcp "<DB>.<schema>.<表>" out <file> -n -T -S <移行元サーバー>` で出す。
+1. 移行元から `bcp "<DB>.<schema>.<表>" out <file> -N -T -S <移行元サーバー>` で出す（`-n` だと、端末の OEM コードページに無い文字が黙って変わる）。
 2. ツールが移行先へ接続し（この接続は最後まで開いたまま）、`SELECT TOP 0 * INTO ##swap_<表>_<番号> FROM <DB>.<schema>.<表>` で同じ形の一時表を作る。
-3. `bcp "tempdb..##swap_<表>_<番号>" in <file> -n -E -T -S <移行先サーバー>` で一時表に入れる。
+3. `bcp "tempdb..##swap_<表>_<番号>" in <file> -N -E -T -S <移行先サーバー>` で一時表に入れる。bcp が出したと言う行数と、一時表の件数が違えば止める。
 4. 同じ接続で 1 つのトランザクションを開き、（データ削除を選んだときだけ `DELETE FROM <表>`）、（IDENTITY があれば `SET IDENTITY_INSERT <表> ON`）、`INSERT INTO <表> (<列>) SELECT <列> FROM ##swap_...`、（`SET IDENTITY_INSERT <表> OFF`）を流す。
 5. 件数を照合し（8.6）、本番の実行なら COMMIT、dry-run なら ROLLBACK。
 6. 一時表を `DROP` し、ファイルを消す。ツールが落ちても、接続が切れれば一時表は自動で消える。

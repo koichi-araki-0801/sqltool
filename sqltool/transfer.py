@@ -35,16 +35,26 @@ def _trust(server: Server) -> list[str]:
     return ["-u"] if server.trust_server_certificate else []
 
 
+# -N は、文字の列を Unicode で、ほかの列をそのままの形で運ぶ。-n だと char・varchar が端末の OEM コードページを
+# 通り、そこに無い文字が黙って別の文字に変わる
 def out_cmd(server: Server, obj: ObjName, file: Path) -> list[str]:
-    return ["bcp", obj.three_part(), "out", str(file), "-n", "-T", "-S", server.server, *_trust(server)]
+    return ["bcp", obj.three_part(), "out", str(file), "-N", "-T", "-S", server.server, *_trust(server)]
 
 
 def in_cmd(server: Server, temp_table: str, file: Path) -> list[str]:
-    return ["bcp", f"tempdb..{temp_table}", "in", str(file), "-n", "-E", "-T", "-S", server.server, *_trust(server)]
+    return ["bcp", f"tempdb..{temp_table}", "in", str(file), "-N", "-E", "-T", "-S", server.server, *_trust(server)]
 
 
-def run_bcp(cmd: list[str], cancel: threading.Event) -> None:
-    """bcp を動かす。中止が立てば kill して Cancelled。終了コードが 0 でなければ BcpError。"""
+def copied_rows(text: str) -> int | None:
+    """bcp の出力から、運んだ行数を読む。数字で始まる最後の行がそれ（途中の「1000 行送った」の行も数字で始まる）。
+    文は端末の言語で変わるので、数字だけを見る。"""
+    found = re.findall(r"^(\d+)\s", text, re.MULTILINE)
+    return int(found[-1]) if found else None
+
+
+def run_bcp(cmd: list[str], cancel: threading.Event) -> int:
+    """bcp を動かし、運んだ行数を返す。中止が立てば kill して Cancelled。終了コードが 0 でないか、行数を読めなければ
+    BcpError。"""
     if cancel.is_set():
         raise Cancelled()
     try:
@@ -74,10 +84,14 @@ def run_bcp(cmd: list[str], cancel: threading.Event) -> None:
     finally:
         reader.join(timeout=5)
         p.stdout.close()
+    text = b"".join(chunks).decode("oem", errors="replace")
     if p.returncode != 0:
-        text = b"".join(chunks).decode("oem", errors="replace")
         tail = "\n".join(text.strip().splitlines()[-20:])
         raise BcpError(tail or f"bcp が終了コード {p.returncode} で終わりました")
+    rows = copied_rows(text)
+    if rows is None:
+        raise BcpError("bcp の出力から行数を読めません")
+    return rows
 
 
 # ---- swap ------------------------------------------------------------------
@@ -297,7 +311,7 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
         _check(cancel)
 
         data = tmpdir / "src.bcp"
-        run_bcp(out_cmd(src, t.src, data), cancel)
+        sent = run_bcp(out_cmd(src, t.src, data), cancel)
         _check(cancel)
 
         cur.execute(f"SELECT TOP 0 * INTO {temp} FROM {t.dst.three_part()}")
@@ -307,6 +321,9 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
 
         before = _count(cur, tbl)
         n_src = _count(cur, temp)
+        if n_src != sent:
+            conn.rollback()
+            return err(f"{d}：運んだ行数が合いません（移行元 {sent} 行・取り込み {n_src} 行）")
         collist = ", ".join(model.quote(c) for c in insert_cols)
         if delete:
             cur.execute(f"DELETE FROM {tbl}")

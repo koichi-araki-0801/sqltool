@@ -130,6 +130,37 @@ def test_swap_japanese_table(run, dst_conn, tmp_path):
 
 
 @pytest.mark.db
+def test_swap_keeps_text_outside_the_oem_code_page(run, src_conn, dst_conn):
+    # -n（ネイティブ）だと、varchar が端末の OEM コードページを通り、é が e に変わる
+    ddl = "CREATE TABLE dbo.Cafe (Id int NOT NULL PRIMARY KEY, Name varchar(20) COLLATE Latin1_General_CI_AS NOT NULL)"
+    for f in (src_conn, dst_conn):
+        c = f("SqltoolA")
+        c.cursor().execute(ddl)
+        c.commit()
+    s = src_conn("SqltoolA")
+    s.cursor().execute("INSERT INTO dbo.Cafe VALUES (1, N'café')")
+    s.commit()
+    out = run("Cafe")
+    assert out.status == "ok", out.messages
+    assert dst_conn("SqltoolA").cursor().execute("SELECT Name FROM dbo.Cafe").fetchval() == "café"
+
+
+@pytest.mark.db
+def test_swap_row_count_mismatch_is_error(run, dst_conn, monkeypatch):
+    real = transfer.run_bcp
+
+    def fake(cmd, cancel):
+        n = real(cmd, cancel)
+        return n + 5 if cmd[2] == "out" and "[Fee]" in cmd[1] and "sqltool_src" in " ".join(cmd) else n
+
+    monkeypatch.setattr(transfer, "run_bcp", fake)
+    out = run("Fee")
+    assert out.status == "error"
+    assert out.messages[-1][1] == "SqltoolA.dbo.Fee：運んだ行数が合いません（移行元 15 行・取り込み 10 行）"
+    assert _count(dst_conn("SqltoolA"), "dbo.Fee") == 3
+
+
+@pytest.mark.db
 def test_swap_cancel_before_start(run, dst_conn):
     ev = threading.Event()
     ev.set()

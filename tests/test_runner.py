@@ -225,11 +225,12 @@ def test_cancel_rolls_back_current_table(src_server, dst_server, src_conn, dst_c
     real, calls = transfer.run_bcp, []
 
     def fake(cmd, ev):
-        real(cmd, ev)
+        n = real(cmd, ev)
         calls.append(cmd)
         if len(calls) == 3:  # 1 つ目の表の bcp in の中
             ev.set()
             raise transfer.Cancelled()
+        return n
 
     monkeypatch.setattr(transfer, "run_bcp", fake)
     logs = []
