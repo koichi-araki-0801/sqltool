@@ -156,6 +156,9 @@ def _apply(src_conn, dst_conn, t, folder, dry_run, name, msgs) -> Outcome:
                 f"（{catalog.grant_sql(p, t.dst.two_part())}）")
 
     pre = [("WARN", skipped_warn(p)) for p in st.src_perms if p.grantee in st.missing]
+    skipped = catalog.unsupported_indexes(src_conn, t)
+    if skipped:
+        pre.append(("WARN", f"{name}：未対応の索引は作りません（{'、'.join(skipped)}）"))
     if st.foreign:
         dst_conn.rollback()
         return Outcome("error", pre + [(

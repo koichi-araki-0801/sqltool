@@ -349,6 +349,16 @@ def _column_sql(r) -> str:
     return " ".join(parts)
 
 
+_INDEX_KINDS = {1: "CLUSTERED", 2: "NONCLUSTERED"}  # 作れる索引の種類（sys.indexes.type）
+
+
+def unsupported_indexes(conn, t: Target) -> list[str]:
+    """表の索引のうち、CREATE TABLE のスクリプトに入れないもの（列ストアなど）の名前。"""
+    if t.kind != "表":
+        return []
+    return [r.name for r in conn.cursor().execute(_INDEXES, t.object_id).fetchall() if r.type not in _INDEX_KINDS]
+
+
 def _key_list(cols) -> str:
     return ", ".join(model.quote(n) + (" DESC" if desc else "") for n, desc in cols)
 
@@ -367,10 +377,9 @@ def table_ddl(conn, t: Target) -> str:
     after: list[str] = []
     tbl = t.dst.two_part()
     for ix in cur.execute(_INDEXES, t.object_id).fetchall():
-        if ix.type not in (1, 2):
-            after.append(f"-- 未対応の索引: {ix.name}")
-            continue
-        kind = "CLUSTERED" if ix.type == 1 else "NONCLUSTERED"
+        if ix.type not in _INDEX_KINDS:
+            continue  # 作らない。名前は unsupported_indexes で知らせる
+        kind = _INDEX_KINDS[ix.type]
         key = _key_list(keys.get(ix.index_id, []))
         if ix.is_primary_key or ix.is_unique_constraint:
             what = "PRIMARY KEY" if ix.is_primary_key else "UNIQUE"
@@ -433,7 +442,9 @@ def grants_script(perms: list[Permission], obj_two_part: str) -> str:
 
 
 def script_for(conn, t: Target) -> str:
-    return (f"USE {model.quote(t.dst.db)};\nGO\n" + definition_script(conn, t)
+    # 作らない索引の名前は、ファイルにだけ残す。比べる定義（definition_script）に入れると、移行先と必ず食い違う
+    notes = "".join(f"-- 未対応の索引: {name}\n" for name in unsupported_indexes(conn, t))
+    return (f"USE {model.quote(t.dst.db)};\nGO\n" + notes + definition_script(conn, t)
             + grants_script(permissions(conn, t), t.dst.two_part()))
 
 

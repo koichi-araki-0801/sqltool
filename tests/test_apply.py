@@ -256,3 +256,20 @@ def test_apply_logs_backup_path(src_conn, dst_conn, tmp_path):
     out, _ = _run(src_conn, dst_conn, "usp_Fee", tmp_path)
     path = tmp_path / "backup" / "SqltoolA.dbo.usp_Fee.sql"
     assert ("INFO", f"SqltoolA.dbo.usp_Fee：退避しました（{path}）") in out.messages
+
+
+def test_apply_warns_about_indexes_it_cannot_carry(src_conn, dst_conn, tmp_path):
+    s = src_conn("SqltoolA")
+    s.cursor().execute("CREATE TABLE dbo.Cs (Id int NOT NULL, V int NULL)")
+    s.cursor().execute("CREATE CLUSTERED COLUMNSTORE INDEX CCI_Cs ON dbo.Cs")
+    s.commit()
+    warn = ("WARN", "SqltoolA.dbo.Cs：未対応の索引は作りません（CCI_Cs）")
+    out, t = _run(src_conn, dst_conn, "Cs", tmp_path)
+    assert out.status == "ok", out.messages
+    assert warn in out.messages
+    # 索引の違いを「定義が違う」と数えると、2 回目から反映も入替も止まる
+    out, _ = _run(src_conn, dst_conn, "Cs", tmp_path)
+    assert out.status == "skip", out.messages
+    assert warn in out.messages
+    assert apply.compare_object(s, dst_conn("SqltoolA"), t) == "同じ"
+    assert "-- 未対応の索引: CCI_Cs" in catalog.script_for(s, t)  # 抽出したファイルには残す
