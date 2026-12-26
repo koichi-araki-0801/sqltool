@@ -611,6 +611,8 @@ Page {
                             }
                             Text {
                                 width: logView.width - 150
+                                objectName: "logMessage"
+                                textFormat: Text.PlainText
                                 text: msg
                                 color: parent.tone
                                 wrapMode: Text.Wrap

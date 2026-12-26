@@ -327,8 +327,8 @@ QtObject {
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 36
                                     spacing: 10
-                                    Text { text: row.modelData.src; color: Theme.foreground; font.family: "Consolas"; font.pixelSize: Theme.font12; elide: Text.ElideMiddle; Layout.preferredWidth: 260; Layout.fillWidth: true }
-                                    Text { text: row.modelData.dst; color: Theme.foreground; font.family: "Consolas"; font.pixelSize: Theme.font12; elide: Text.ElideMiddle; Layout.preferredWidth: 260; Layout.fillWidth: true }
+                                    Text { objectName: "previewSrc"; textFormat: Text.PlainText; text: row.modelData.src; color: Theme.foreground; font.family: "Consolas"; font.pixelSize: Theme.font12; elide: Text.ElideMiddle; Layout.preferredWidth: 260; Layout.fillWidth: true }
+                                    Text { objectName: "previewDst"; textFormat: Text.PlainText; text: row.modelData.dst; color: Theme.foreground; font.family: "Consolas"; font.pixelSize: Theme.font12; elide: Text.ElideMiddle; Layout.preferredWidth: 260; Layout.fillWidth: true }
                                     Text { text: row.modelData.kind; color: Theme.foreground; font.pixelSize: Theme.font12; Layout.preferredWidth: 90; Layout.fillWidth: true }
                                     Text { text: root.fmt(row.modelData.rows); color: Theme.foreground; font.pixelSize: Theme.font12; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 80; Layout.fillWidth: true; rightPadding: 16 }
                                     Item {
@@ -352,7 +352,9 @@ QtObject {
                                         SqlControls.UiBadge { required property var modelData; objectName: "note-" + modelData.t; text: modelData.t; variant: modelData.v }
                                     }
                                     Text {
+                                        objectName: "previewError"
                                         visible: text !== ""
+                                        textFormat: Text.PlainText
                                         text: row.modelData && row.modelData.error ? row.modelData.error : ""
                                         color: Theme.destructive
                                         font.pixelSize: Theme.font12
@@ -370,6 +372,8 @@ QtObject {
 
             // 差分（行を選ぶと出る。backend が対象の確認のときに作っておいた行）
             Text {
+                objectName: "diffTitle"
+                textFormat: Text.PlainText
                 text: root.selected < 0 ? "行を選ぶと、移行先との差分を表示します"
                                         : "差分：" + root.items[root.selected].dst + "（− 移行先の今の定義 / ＋ 移行元の定義）"
                 color: Theme.mutedForeground
@@ -396,6 +400,8 @@ QtObject {
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             x: 6
+                            objectName: "diffLine"
+                            textFormat: Text.PlainText  // 書式付きとして読むと、SQL の「a<b」から後ろが消える
                             text: modelData
                             color: modelData[0] === "+" ? Theme.success : modelData[0] === "-" ? Theme.destructive : Theme.foreground
                             font.family: "Consolas"

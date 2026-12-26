@@ -22,6 +22,7 @@ class FakeBackend(QObject):
         self._targets = targets if targets is not None else [{"server": "DST", "production": False}]
         self._running = False
         self.calls: list[tuple] = []
+        self.diff = ["- a", "+ b"]
 
     @Property("QVariantList", constant=True)
     def sources(self):
@@ -87,7 +88,7 @@ class FakeBackend(QObject):
     @Slot(int, result="QVariantList")
     def diffLines(self, index):
         self.calls.append(("diffLines", index))
-        return ["- a", "+ b"]
+        return self.diff
 
     @Slot(int, int, "QVariantList", "QVariantMap", str, result=bool)
     def start(self, src, dst, rows, ops, out):
@@ -318,6 +319,31 @@ def test_unbracket_keeps_the_name(qtbot, given, want):
     got = _call(root, "unbracket", given)
     assert got == want
     assert parse_name(got) == parse_name(given)
+
+
+def test_sql_is_shown_as_plain_text(qtbot):
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    # 書式付きとして読むと、「a<b AND c>」がタグとみなされて画面から消える
+    sql = "+   WHERE a<b AND c>d"
+    backend = FakeBackend()
+    backend.diff = [sql]
+    _, _, root = _load(qtbot, backend)
+    backend.log.emit("ERROR", sql)
+    item = {"src": "S : D.dbo.T", "dst": "S : D.dbo.T<b>", "kind": "表", "rows": 5, "diff": "違う",
+            "columnsDiffer": False, "missingPrincipals": [], "error": "a<b> の誤り"}
+    backend.previewReady.emit({"ok": True, "error": "", "items": [item]})
+    dialog = _find(root, "previewDialog")
+    _call(dialog, "select", 0)
+    qtbot.wait(100)
+    names = {"logMessage", "diffTitle", "previewError", "previewSrc", "previewDst", "diffLine"}
+    texts = [t for top in (root, dialog.property("contentItem")) for t in _items_under(top)
+             if t.objectName() in names]
+    assert {t.objectName() for t in texts} == names
+    # textFormat の型は Python へ渡せないので、QML の式として比べる
+    formats = {t.objectName(): QQmlExpression(qmlContext(t), t, "textFormat === Text.PlainText").evaluate()[0]
+               for t in texts}
+    assert formats == dict.fromkeys(names, True)
+    assert [t.property("text") for t in texts if t.objectName() == "diffLine"] == [sql]
 
 
 def test_template_button_uses_save_template(qtbot, qtlog):
