@@ -290,7 +290,7 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
         cur.execute("SET XACT_ABORT ON; SET NOCOUNT ON;")
         _check(cancel)
 
-        backup = Path(folder) / "backup" / f"{t.dst.file_stem()}.bcp"
+        backup = model.unused_path(Path(folder) / "backup" / f"{t.dst.file_stem()}.bcp")
         backup.parent.mkdir(parents=True, exist_ok=True)
         run_bcp(out_cmd(dst, t.dst, backup), cancel)
         msgs.append(("INFO", f"{d}：退避しました（{backup}）"))

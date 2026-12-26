@@ -1,4 +1,4 @@
-from sqltool.model import ObjName, like_prefix, parse_name, quote, unbracket
+from sqltool.model import ObjName, like_prefix, parse_name, quote, unbracket, unused_path
 import pytest
 
 def test_parse_three_part():
@@ -58,3 +58,14 @@ def test_parse_keeps_bracketed_whitespace():
 
 def test_unbracket_escaped_bracket():
     assert unbracket("[a]]b].[dbo]") == "a]b.dbo"
+
+
+def test_unused_path(tmp_path):
+    p = tmp_path / "A.dbo.X.bcp"
+    assert unused_path(p) == p
+    p.write_text("1")
+    assert unused_path(p) == tmp_path / "A.dbo.X_2.bcp"
+    (tmp_path / "A.dbo.X_2.bcp").write_text("2")
+    assert unused_path(p) == tmp_path / "A.dbo.X_3.bcp"
+    # Windows では大文字と小文字だけが違う名前も同じファイルになる
+    assert unused_path(tmp_path / "a.DBO.x.bcp") == tmp_path / "a.DBO.x_3.bcp"

@@ -43,6 +43,15 @@ class ObjName:
         return _BAD_FILE_CHARS.sub("_", self.display())
 
 
+def unused_path(path: Path) -> Path:
+    """まだ無いファイル名。あれば _2、_3… を付ける。退避や抽出を、後の行のもので上書きしないため。"""
+    out, n = path, 1
+    while out.exists():
+        n += 1
+        out = path.with_name(f"{path.stem}_{n}{path.suffix}")
+    return out
+
+
 def unbracket(s: str) -> str:
     """表示用。角かっこを外し、]] は ] に戻す。"""
     return re.sub(

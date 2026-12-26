@@ -88,6 +88,20 @@ def test_swap_dry_run_keeps_rows(run, dst_conn, tmp_path):
 
 
 @pytest.mark.db
+def test_swap_twice_keeps_both_backups(run, dst_conn, dst_server, tmp_path):
+    assert run("Fee").status == "ok"
+    assert run("Fee").status == "ok"
+    backups = tmp_path / "backup"
+    assert sorted(p.name for p in backups.iterdir()) == ["SqltoolA.dbo.Fee.bcp", "SqltoolA.dbo.Fee_2.bcp"]
+    # 1 つ目は、最初の入替の前の 3 行のまま
+    c = dst_conn("SqltoolA")
+    c.cursor().execute("SELECT TOP 0 * INTO ##swap_check FROM dbo.Fee")
+    c.commit()
+    transfer.run_bcp(transfer.in_cmd(dst_server, "##swap_check", backups / "SqltoolA.dbo.Fee.bcp"), threading.Event())
+    assert _count(c, "##swap_check") == 3
+
+
+@pytest.mark.db
 def test_swap_fk_error_rolls_back(run, dst_conn):
     c = dst_conn("SqltoolA")
     c.cursor().execute("INSERT INTO dbo.Fee_Detail VALUES (1, 1)")
