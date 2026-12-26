@@ -352,18 +352,18 @@ def test_bridge_start_passes_src_to_plan(qtbot, bridge, stub_resolve, monkeypatc
     assert seen["src"].server == "SRC"
 
 
-def test_bridge_start_reads_dst_info_for_views(qtbot, bridge, stub_resolve, monkeypatch, logs):
+def test_bridge_start_reads_dst_info(qtbot, bridge, stub_resolve, monkeypatch, logs):
     stub_resolve["targets"] = [_t("v_X", "ビュー"), _t("Fee")]
     stub_resolve["dst_info"] = {"v_X": ("表", False, False), "Fee": ("表", True, False)}
     seen = {}
     real = jobs.plan_steps
     monkeypatch.setattr(jobs, "plan_steps", lambda targets, *a, **k: seen.update(
-        {t.src.name: (t.dst_kind, t.has_identity) for t in targets}) or real(targets, *a, **k))
+        {t.src.name: (t.dst_kind, t.dst_identity) for t in targets}) or real(targets, *a, **k))
     monkeypatch.setattr(jobs, "run", lambda *a, **k: Summary(0, 0, 0, 0, False))
     ops = {"extract": False, "apply": True, "swap": True, "delete": False, "dryRun": True}
     with qtbot.waitSignal(bridge.finished, timeout=5000):
         assert _start(bridge, ops=ops) is True
-    assert seen == {"v_X": ("表", False), "Fee": (None, False)}  # 表の行は読まない
+    assert seen == {"v_X": ("表", False), "Fee": ("表", True)}  # 表の行も移行先を読む
     assert ("WARN", "D.dbo.v_X：移行先が表のため反映を飛ばします") in logs
 
 
@@ -393,7 +393,7 @@ def test_bridge_start_keeps_going_when_dst_info_fails(qtbot, bridge, stub_resolv
         assert _start(bridge, ops=ops) is True
     assert ran == [1]
     assert ("WARN", "D.dbo.v_X：移行先を読めません：[42000] 読めません") in logs
-    assert v.dst_kind is None and v.has_trigger is True
+    assert v.dst_kind is None
 
 
 def test_bridge_rejects_second_job_while_running(qtbot, bridge, stub_resolve, monkeypatch, logs):

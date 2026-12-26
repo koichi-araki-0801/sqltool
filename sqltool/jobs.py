@@ -53,12 +53,20 @@ def _view_table(t: Target) -> ObjName | None:
     return t.dst if t.dst_kind == "表" else t.dst_base
 
 
+def _swaps_itself(t: Target) -> bool:
+    """同じサーバーの中で、移行元と移行先が同じ表を指しているか（ビューなら、その裏の表も見る）。"""
+    src = {_table_key(n) for n in (t.src, t.src_base) if n is not None}
+    dst = {_table_key(n) for n in (t.dst, t.dst_base) if n is not None}
+    return not src.isdisjoint(dst)
+
+
 def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
                src: Server | None = None) -> tuple[list[Step], list[tuple[str, str]]]:
     steps: list[Step] = []
     warns: list[tuple[str, str]] = []
     # 同じ実行で同じ表へ 2 回入れると、追加のときに同じ行が 2 回入る。表の行を先に数え、重なるビューは飛ばす
     swapped = {_table_key(t.dst) for t in targets if ops.swap and t.kind == "表"}
+    replaced: set[tuple[str, str, str]] = set()  # これまでの手順が中身を入れ替える移行先
     for t in targets:
         is_view = t.kind == "ビュー"
         if ops.extract:
@@ -74,23 +82,30 @@ def plan_steps(targets: list[Target], ops: Ops, dst: Server, *,
         into = _view_table(t) if is_view else None
         if t.kind not in ("表", "ビュー"):
             warns.append(("WARN", f"{t.src.display()}：{t.kind}のため入替を飛ばします"))
-        elif src is not None and _same_server(src, dst) and t.src == t.dst:
+        elif src is not None and _same_server(src, dst) and _swaps_itself(t):
             warns.append(("WARN", f"{t.dst.display()}：移行元と移行先が同じ表です"))
         elif into is not None and _table_key(into) in swapped:
             warns.append(("WARN", f"{t.src.display()}：移行先の表 {into.display()} を同じ実行で入れ替えるため、"
                                   "このビューの入替を飛ばします"))
+        elif ops.delete and _table_key(t.dst) in replaced:
+            # 後の行の DELETE が、先の行で入れたものを消してしまう
+            warns.append(("WARN", f"{t.src.display()}：移行先 {t.dst.display()} を同じ実行で先に入れ替えるため、"
+                                  "この行の入替を飛ばします"))
         elif is_view and t.dst_kind != "表" and ops.dry_run and dst.production:
             warns.append(("WARN", f"{t.dst.display()}：本番では移行先がビューの入替は dry-run で流しません"
                                   "（裏の表のトリガーを確かめられないため）"))
             steps.append(Step("確認", t))
-        elif ops.dry_run and dst.production and (t.has_identity or t.has_trigger):
+        elif ops.dry_run and dst.production and t.dst_kind is None:
+            steps.append(Step("確認", t))  # 移行先が無い・読めない。理由は確認と attach_dst_info が出す
+        elif ops.dry_run and dst.production and (t.dst_identity or t.dst_trigger):
             warns.append(("WARN", f"{t.dst.display()}：本番では IDENTITY・トリガーのある表の入替は dry-run で流しません"
                                   "（IDENTITY の現在値が戻らず、トリガーの外への処理も消えないため）"))
             steps.append(Step("確認", t))  # 代わりに列と件数の確認だけを行う（8.6）
         else:
-            if ops.dry_run and t.has_identity:
+            if ops.dry_run and t.dst_identity:
                 warns.append(("WARN", f"{t.dst.display()}：dry-run でも IDENTITY の現在値は進みます"))
             steps.append(Step("入替", t))
+        replaced.add(_table_key(t.dst))
         if into is not None:
             swapped.add(_table_key(into))  # 後に同じ表へ入れるビューがあれば飛ばす
     return steps, warns
@@ -262,24 +277,24 @@ def resolve_ordered(conns: Conns, rows: list[TargetRow], log: Log, order: bool) 
 
 
 def attach_dst_info(conns: Conns, targets: list[Target], log: Log) -> None:
-    """ビューの対象に、移行先の種類と IDENTITY・トリガーの印を持たせる（入替の手順を決めるため）。
-    移行先が無い・読めないときは、トリガーを確かめられないものとして has_trigger を立てる。"""
+    """入替の手順を決めるために、移行先の種類と IDENTITY・トリガーの印、ビューの裏の表を対象に持たせる。
+    移行先を読めないときは WARN を出し、dst_kind を None のままにする（本番の dry-run では流さない）。"""
     for t in targets:
-        if t.kind != "ビュー":
+        if t.kind not in ("表", "ビュー"):
             continue
         try:
             dconn = conns.get("dst", t.dst.db)
-            kind, ident, trig = catalog.dst_info(dconn, t.dst)
-            t.dst_base = catalog.view_base(dconn, t.dst) if kind == "ビュー" else None
+            t.dst_kind, t.dst_identity, t.dst_trigger = catalog.dst_info(dconn, t.dst)
+            if t.dst_kind == "ビュー":
+                t.dst_base = catalog.view_base(dconn, t.dst)
         except Exception as e:  # noqa: BLE001 - 接続の失敗も含め、その対象だけ WARN にして続ける
             log("WARN", f"{t.dst.display()}：移行先を読めません：{catalog._driver_message(e)}")
-            t.dst_kind, t.has_trigger = None, True
-            continue
-        t.dst_kind = kind
-        if kind is None:
-            t.has_trigger = True
-        else:
-            t.has_identity, t.has_trigger = ident, trig
+            t.dst_kind = None
+        if t.kind == "ビュー":
+            try:
+                t.src_base = catalog.view_base(conns.get("src", t.src.db), t.src)
+            except Exception as e:  # noqa: BLE001 - 同上
+                log("WARN", f"{t.src.display()}：移行元のビューの表を読めません：{catalog._driver_message(e)}")
 
 
 def dst_columns(conn, t: Target) -> list[str]:

@@ -61,11 +61,15 @@ class Target:
     kind: Kind
     object_id: int
     rows: int | None
-    has_identity: bool
+    has_identity: bool  # 移行元の印。入替を流すかどうかは、移行先の dst_identity・dst_trigger で決める
     has_trigger: bool
     columns: list[str]
-    dst_kind: Kind | None = None  # 移行先の種類（"表"・"ビュー"・None＝無いか別の種類）。ビューの入替の行だけ埋める
+    # ここから下は、入替のときに jobs.attach_dst_info が埋める
+    dst_kind: Kind | None = None  # 移行先の種類（"表"・"ビュー"・None＝無い・別の種類・読めない）
     dst_base: ObjName | None = None  # 移行先がビューのとき、その裏の表（1 つに決まるときだけ）
+    dst_identity: bool = False
+    dst_trigger: bool = False  # 移行先がビューなら、裏の表のトリガーを確かめられないので True
+    src_base: ObjName | None = None  # 移行元がビューのとき、その裏の表（1 つに決まるときだけ）
 
 
 _SELECT = """
