@@ -160,7 +160,7 @@ def run(cfg_src: Server, cfg_dst: Server, steps: list[Step], ops: Ops, out_dir: 
                         out = apply.apply_object(conn_for("src", cfg_src, t.src.db),
                                                  conn_for("dst", cfg_dst, t.dst.db), t, folder, ops.dry_run)
                     elif step.op == "確認":
-                        out = transfer.check_table(cfg_src, cfg_dst, t)
+                        out = transfer.check_table(cfg_src, cfg_dst, t, ops.delete, cancel)
                     else:
                         out = transfer.swap_table(cfg_src, cfg_dst, t, folder, ops.delete, ops.dry_run, cancel)
                     for kind, msg in out.messages:

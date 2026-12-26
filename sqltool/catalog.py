@@ -131,6 +131,23 @@ def view_base(conn, name: ObjName) -> ObjName | None:
     return ObjName(db or name.db, schema, table)
 
 
+def cascade_children(cur, table: ObjName | None) -> list[str] | None:
+    """table の行を消すと、連鎖して消える（または NULL・既定値になる）子の表。確かめられなければ None。
+    外部キーは子の表の権限が無いと見えない。見えないことと無いことを区別できるのは、DB の VIEW DEFINITION が
+    あるときだけなので、それが無くて 1 つも見えないときは「無い」と言わない。"""
+    db, sees_all = cur.execute("SELECT DB_NAME(), HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION')").fetchone()
+    if table is None or table.db.casefold() != db.casefold():
+        return None
+    rows = cur.execute(
+        "SELECT DISTINCT s.name, o.name FROM sys.foreign_keys fk "
+        "JOIN sys.objects o ON o.object_id = fk.parent_object_id JOIN sys.schemas s ON s.schema_id = o.schema_id "
+        "WHERE fk.referenced_object_id = OBJECT_ID(?) AND fk.delete_referential_action <> 0 AND fk.is_disabled = 0 "
+        "ORDER BY s.name, o.name", table.three_part()).fetchall()
+    if rows:
+        return [f"{schema}.{name}" for schema, name in rows]
+    return [] if sees_all == 1 else None
+
+
 def count_rows(conn, name: ObjName) -> int:
     return int(conn.cursor().execute(f"SELECT COUNT_BIG(*) FROM {name.three_part()}").fetchone()[0])
 

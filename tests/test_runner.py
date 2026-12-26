@@ -227,7 +227,7 @@ def test_cancel_rolls_back_current_table(src_server, dst_server, src_conn, dst_c
     def fake(cmd, ev):
         n = real(cmd, ev)
         calls.append(cmd)
-        if len(calls) == 3:  # 1 つ目の表の bcp in の中
+        if len(calls) == 3:  # 1 つ目の表の退避の中
             ev.set()
             raise transfer.Cancelled()
         return n
@@ -293,15 +293,15 @@ def test_plan_same_server_same_table_skips_swap():
 def test_run_dispatches_check_step(tmp_path, monkeypatch):
     seen = []
 
-    def fake_check(src, dst, t):
-        seen.append((src.server, dst.server, t.src.name))
+    def fake_check(src, dst, t, delete, cancel):
+        seen.append((src.server, dst.server, t.src.name, delete, cancel.is_set()))
         return jobs.apply.Outcome("skip", [("INFO", "確認だけ")])
 
     monkeypatch.setattr(jobs.transfer, "check_table", fake_check)
     logs = []
     s = jobs.run(Server("a"), Server("b"), [Step("確認", _t())], _ops(dry_run=True), tmp_path,
                    lambda k, m: logs.append((k, m)), lambda *a: None, threading.Event())
-    assert seen == [("a", "b", "T")]
+    assert seen == [("a", "b", "T", True, False)]
     assert (s.ok, s.error, s.skip) == (0, 0, 1)
     assert ("INFO", "確認だけ") in logs
 

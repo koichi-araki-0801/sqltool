@@ -177,6 +177,8 @@ class Server:
     server: str
     production: bool = False
     trust_server_certificate: bool = False
+    # 行を消すと連鎖して消える表が無いことを、管理者に確かめてある（ツールの権限では確かめられないとき用）
+    cascade_checked: bool = False
 
 
 @dataclass
@@ -208,6 +210,7 @@ def _servers(data: dict, key: str, path: Path) -> list[Server]:
             server=server,
             production=_bool(d, "production", where, path),
             trust_server_certificate=_bool(d, "trust_server_certificate", where, path),
+            cascade_checked=_bool(d, "cascade_checked", where, path),
         ))
     return out
 

@@ -25,6 +25,11 @@ def test_trust_server_certificate(tmp_path):
         "sources": [{"server": "A", "trust_server_certificate": True}], "targets": []}))
     assert load_config(p).sources[0].trust_server_certificate is True
 
+def test_cascade_checked(tmp_path):
+    p = _write(tmp_path, json.dumps({
+        "sources": [], "targets": [{"server": "A"}, {"server": "B", "cascade_checked": True}]}))
+    assert [s.cascade_checked for s in load_config(p).targets] == [False, True]
+
 def test_config_ignores_legacy_large_table_rows(tmp_path):
     # 大きい表の機能は廃止した。古い appconfig.json に残っていても誤りにしない
     p = _write(tmp_path, json.dumps({"sources": [], "targets": [], "large_table_rows": 5}))
@@ -51,6 +56,7 @@ def test_missing_file_is_error(tmp_path):
     ({"sources": [{"server": 1}]}, "server"),
     ({"sources": [{"server": "A", "trust_server_certificate": "false"}]}, "trust_server_certificate"),
     ({"targets": [{"server": "A", "production": "false"}]}, "production"),
+    ({"targets": [{"server": "A", "cascade_checked": "true"}]}, "cascade_checked"),
 ])
 def test_type_errors(tmp_path, data, field):
     with pytest.raises(ConfigError, match=field):

@@ -113,6 +113,137 @@ def test_swap_fk_error_rolls_back(run, dst_conn):
     assert _temps(c) == 0
 
 
+# ---- 連鎖削除・ロック・確定 ----------------------------------------------
+
+def _cascade(conn, action="CASCADE"):
+    """Price を親にして、親の行が消えると連鎖する子の表を作る。"""
+    cur = conn.cursor()
+    cur.execute("IF OBJECT_ID('dbo.顧客_子') IS NOT NULL DROP TABLE dbo.顧客_子")
+    cur.execute("IF NOT EXISTS (SELECT 1 FROM dbo.顧客) INSERT INTO dbo.顧客 VALUES (1, N'元')")
+    cur.execute("CREATE TABLE dbo.顧客_子 (Id int NOT NULL PRIMARY KEY, 親 int NULL "
+                f"REFERENCES dbo.顧客(顧客ID) ON DELETE {action})")
+    cur.execute("INSERT INTO dbo.顧客_子 VALUES (1, 1)")
+    conn.commit()
+
+
+@pytest.mark.db
+def test_cascade_children_needs_view_definition(dst_conn):
+    c = dst_conn("SqltoolA")
+    _cascade(c)
+    cur = c.cursor()
+    parent, plain = ObjName("SqltoolA", "dbo", "顧客"), ObjName("SqltoolA", "dbo", "Price")
+    assert catalog.cascade_children(cur, parent) == ["dbo.顧客_子"]
+    assert catalog.cascade_children(cur, plain) == []
+    assert catalog.cascade_children(cur, None) is None  # ビューの裏の表が分からない
+    assert catalog.cascade_children(cur, ObjName("SqltoolB", "dbo", "顧客")) is None  # つないでいない DB
+    cur.execute("ALTER TABLE dbo.顧客_子 NOCHECK CONSTRAINT ALL")  # 効いていない外部キーは連鎖しない
+    assert catalog.cascade_children(cur, parent) == []
+    cur.execute("ALTER TABLE dbo.顧客_子 CHECK CONSTRAINT ALL")
+    cur.execute("CREATE USER t_only WITHOUT LOGIN; GRANT SELECT, INSERT, DELETE ON dbo.顧客 TO t_only")
+    for user in ("t_only", "sqltool_viewonly"):
+        cur.execute(f"EXECUTE AS USER = '{user}'")
+        try:  # 親の表が見えていても、子の表が見えなければ外部キーは見えない
+            assert catalog.cascade_children(cur, parent) is None, user
+        finally:
+            cur.execute("REVERT")
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("action", ["CASCADE", "SET NULL"])
+def test_swap_delete_with_cascade_child_is_error(run, dst_conn, action, tmp_path):
+    c = dst_conn("SqltoolA")
+    _cascade(c, action)
+    out = run("顧客")
+    assert out.status == "error"
+    assert out.messages[-1][1] == ("SqltoolA.dbo.顧客：削除すると dbo.顧客_子 の行も消える（または NULL になる）ため"
+                                   "入替しません")
+    assert c.cursor().execute("SELECT 親 FROM dbo.顧客_子").fetchall()[0][0] == 1
+    assert _count(c, "dbo.顧客") == 1 and _temps(c) == 0
+    assert not (tmp_path / "backup").exists()
+    c.cursor().execute("UPDATE dbo.顧客_子 SET 親 = NULL; DELETE FROM dbo.顧客")
+    c.commit()
+    assert run("顧客", delete=False).status == "ok"  # 追加だけなら消さないので流す
+
+
+@pytest.mark.db
+def test_swap_unverified_cascade_stops_unless_checked(run, dst_server, dst_conn, monkeypatch):
+    monkeypatch.setattr(catalog, "cascade_children", lambda cur, table: None)
+    out = run("v_Memo")
+    assert out.status == "error"
+    assert "連鎖して消える表があるか、権限が無く確かめられないため入替しません" in out.messages[-1][1]
+    assert "cascade_checked" in out.messages[-1][1]
+    assert _count(dst_conn("SqltoolA"), "dbo.Memo") == 1
+    assert run("v_Memo", delete=False).status == "ok"
+    dst_server.cascade_checked = True
+    out = run("v_Memo")
+    assert out.status == "ok", out.messages
+    assert ("INFO", "SqltoolA.dbo.v_Memo：連鎖して消える表の確認は、設定（cascade_checked）により省きました") in out.messages
+    monkeypatch.setattr(catalog, "cascade_children", lambda cur, table: ["dbo.子"])
+    assert run("v_Memo").status == "error"  # 見えている連鎖は、印があっても止める
+
+
+@pytest.mark.db
+def test_check_table_reports_cascade(check, dst_conn):
+    _cascade(dst_conn("SqltoolA"))
+    assert check("顧客", delete=False).status == "skip"
+    out = check("顧客", delete=True)
+    assert out.status == "error" and "dbo.顧客_子 の行も消える" in out.messages[-1][1]
+
+
+@pytest.mark.db
+def test_swap_locks_the_target_only_from_backup_to_commit(run, dst_conn, monkeypatch):
+    other = dst_conn("SqltoolA")
+    other.cursor().execute("SET LOCK_TIMEOUT 500")
+    real, seen = transfer.run_bcp, []
+
+    def try_insert(n):
+        try:
+            other.cursor().execute("INSERT INTO dbo.顧客 VALUES (?, N'他人')", n)
+            return "通った"
+        except pyodbc.Error:
+            return "待たされた"
+        finally:
+            other.rollback()
+
+    def fake(cmd, cancel):
+        n = real(cmd, cancel)
+        seen.append((cmd[2], try_insert(90 + len(seen))))
+        return n
+
+    monkeypatch.setattr(transfer, "run_bcp", fake)
+    out = run("顧客")
+    assert out.status == "ok", out.messages
+    # 移行元を運ぶ間は、ほかの人も書ける。退避した後は、確定するまで書けない（書かれた行が退避に入らないまま消えるため）
+    assert seen == [("out", "通った"), ("in", "通った"), ("out", "待たされた")]
+
+
+@pytest.mark.db
+def test_swap_commit_failure_says_unknown(run, monkeypatch):
+    real = catalog.connect
+
+    class Conn:
+        """入替の確定（一時表を作った後の、2 回目の commit）だけ失敗する接続。"""
+        def __init__(self, c):
+            self.c, self.n = c, 0
+
+        def __getattr__(self, name):
+            return getattr(self.c, name)
+
+        def commit(self):
+            self.n += 1
+            if self.n == 2:
+                raise pyodbc.OperationalError("08S01", "[08S01] 切断")
+            self.c.commit()
+
+    monkeypatch.setattr(transfer.catalog, "connect",
+                        lambda s, db, autocommit=False: real(s, db, autocommit) if autocommit else Conn(real(s, db)))
+    out = run("Fee")
+    assert out.status == "error"
+    assert out.messages[-1][1].startswith(
+        "SqltoolA.dbo.Fee：確定したかどうか分かりません。移行先の件数を確かめてください：")
+    assert "ROLLBACK" not in out.messages[-1][1]
+
+
 @pytest.mark.db
 def test_swap_column_mismatch(run, dst_conn):
     out = run("Price")
@@ -187,7 +318,7 @@ def test_swap_cancel_during_bcp_in_drops_temp(run, dst_conn, monkeypatch):
 
     monkeypatch.setattr(transfer, "run_bcp", fake)
     out = run("Fee", cancel=ev)
-    assert calls == ["out", "out", "in"]
+    assert calls == ["out", "in"]  # 移行先のロックと退避は、運び終えてから
     assert out.status == "error" and "中止しました" in out.messages[-1][1]
     c = dst_conn("SqltoolA")
     assert _count(c, "dbo.Fee") == 3
@@ -259,8 +390,8 @@ def test_swap_logs_backup_path(run, tmp_path):
 
 @pytest.fixture
 def check(src_server, dst_server, src_conn):
-    def go(name):
-        return transfer.check_table(src_server, dst_server, _target(src_conn, name))
+    def go(name, delete=False):
+        return transfer.check_table(src_server, dst_server, _target(src_conn, name), delete, threading.Event())
     return go
 
 

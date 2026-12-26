@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -262,12 +263,134 @@ def _drop_temp(conn, name: str) -> None:
         pass
 
 
+def cascade_problem(conn, dst: Server, t: Target, kind: str) -> tuple[str, str] | None:
+    """データ削除の前に、連鎖して消える表が無いことを確かめる。無ければ None。止めるなら ("ERROR", 文)、
+    設定（cascade_checked）で確認を省いたなら ("INFO", 文)。見えている連鎖は、設定があっても止める。"""
+    d = t.dst.display()
+    children = catalog.cascade_children(conn.cursor(), t.dst if kind == "表" else catalog.view_base(conn, t.dst))
+    if children:
+        return "ERROR", f"{d}：削除すると {'、'.join(children)} の行も消える（または NULL になる）ため入替しません"
+    if children is not None:
+        return None
+    if dst.cascade_checked:
+        return "INFO", f"{d}：連鎖して消える表の確認は、設定（cascade_checked）により省きました"
+    return "ERROR", (f"{d}：削除で連鎖して消える表があるか、権限が無く確かめられないため入替しません。DB の管理者に"
+                     '無いことを確かめたら、appconfig.json のこのサーバーに "cascade_checked": true を書いてください')
+
+
+class _Stop(Exception):
+    """この表の入替を止める理由（画面に出す文）。"""
+
+
+class _CommitUnknown(Exception):
+    """COMMIT の応答が無く、確定したかどうか分からない。"""
+
+
+@dataclass
+class _Swap:
+    """1 つの表（かビュー）の入替。_prepare・_carry・_replace の順に呼ぶ。"""
+    src: Server
+    dst: Server
+    t: Target
+    folder: Path
+    delete: bool
+    dry_run: bool
+    cancel: threading.Event
+    conn: pyodbc.Connection
+    temp: str
+    msgs: list[tuple[str, str]]
+    insert_cols: list[str] = field(default_factory=list)
+    identity_table: str | None = None  # IDENTITY_INSERT を掛ける表。移行先がビューなら、その裏の表
+    n_src: int = 0
+
+    def prepare(self, kind: str) -> None:
+        """列・型・IDENTITY・連鎖削除を確かめ、一時表を作る。移行先のデータには触らない。"""
+        t, d, cur = self.t, self.t.dst.display(), self.conn.cursor()
+        if kind == "ビュー":
+            vcols, bad = _read_view_columns(cur, t)
+            if bad:
+                raise _Stop(bad)
+            names = [c[0] for c in vcols]
+            self.insert_cols = [c[0] for c in vcols if c[1]]
+            self.identity_table = next((c[3] for c in vcols if c[2]), None)
+        else:
+            cols = _dst_columns(cur, t)
+            names = [c[0] for c in cols]
+            self.insert_cols = [c[0] for c in cols if not c[1] and not c[2]]
+            self.identity_table = t.dst.three_part() if any(c[3] for c in cols) else None
+        bad = _mismatch(self.src, cur, t, names)
+        if not bad and kind == "ビュー":
+            bad = _identity_problem(cur, d, vcols)
+        if bad:
+            raise _Stop(bad)
+        if self.delete:
+            found = cascade_problem(self.conn, self.dst, t, kind)
+            if found and found[0] == "ERROR":
+                raise _Stop(found[1])
+            if found:
+                self.msgs.append(found)
+        self.conn.rollback()
+        cur.execute("SET XACT_ABORT ON; SET NOCOUNT ON;")
+        _check(self.cancel)
+        cur.execute(f"SELECT TOP 0 * INTO {self.temp} FROM {t.dst.three_part()}")
+        self.conn.commit()  # 一時表の作成を先に確定し、別接続の bcp が待たされないようにする
+
+    def carry(self, tmpdir: Path) -> None:
+        """移行元を一時表へ運ぶ。時間が掛かるので、移行先をロックする前に済ませる。"""
+        data = tmpdir / "src.bcp"
+        sent = run_bcp(out_cmd(self.src, self.t.src, data), self.cancel)
+        _check(self.cancel)
+        run_bcp(in_cmd(self.dst, self.temp, data), self.cancel)
+        _check(self.cancel)
+        self.n_src = _count(self.conn.cursor(), self.temp)
+        if self.n_src != sent:
+            raise _Stop(f"{self.t.dst.display()}：運んだ行数が合いません（移行元 {sent} 行・取り込み {self.n_src} 行）")
+
+    def replace(self) -> None:
+        """退避して入れ替える。最初に共有ロックを掛け、確定するまで持つ。掛けないと、退避してから DELETE までの間に
+        ほかの人が足した行が、退避に入らないまま消える。"""
+        t, d, cur, tbl = self.t, self.t.dst.display(), self.conn.cursor(), self.t.dst.three_part()
+        before = _count(cur, f"{tbl} WITH (TABLOCK, HOLDLOCK)")
+        backup = model.unused_path(Path(self.folder) / "backup" / f"{t.dst.file_stem()}.bcp")
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        saved = run_bcp(out_cmd(self.dst, t.dst, backup), self.cancel)
+        if saved != before:
+            raise _Stop(f"{d}：運んだ行数が合いません（移行先 {before} 行・退避 {saved} 行）")
+        self.msgs.append(("INFO", f"{d}：退避しました（{backup}）"))
+        _check(self.cancel)
+        collist = ", ".join(model.quote(c) for c in self.insert_cols)
+        if self.delete:
+            cur.execute(f"DELETE FROM {tbl}")
+        _check(self.cancel)
+        if self.identity_table:
+            _set_identity_insert(cur, self.identity_table, True)
+        cur.execute(f"INSERT INTO {tbl} ({collist}) SELECT {collist} FROM {self.temp}")
+        if self.identity_table:
+            _set_identity_insert(cur, self.identity_table, False)
+        after = _count(cur, tbl)
+        want = expected_count(self.delete, before, self.n_src)
+        if after != want:
+            raise _Stop(f"{d}：件数が合いません（期待 {want} 行・実際 {after} 行）")
+        self.msgs.append(("INFO", f"{d}：件数の照合 OK（移行元 {self.n_src} 行・移行先 {before} 行 → {after} 行）"))
+        _check(self.cancel)
+        if self.dry_run:
+            self.conn.rollback()
+            self.msgs.append(("DRY", f"{d}：入替できます（dry-run のため ROLLBACK しました）"))
+            return
+        try:
+            self.conn.commit()
+        except pyodbc.Error as e:
+            raise _CommitUnknown(e) from e
+        self.msgs.append(("INFO", f"{d}：入替しました"))
+
+
 def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
                dry_run: bool, cancel: threading.Event) -> Outcome:
     d = t.dst.display()
     msgs: list[tuple[str, str]] = []
 
     def err(text: str) -> Outcome:
+        _rollback(conn)
         msgs.append(("ERROR", text))
         return Outcome("error", msgs)
 
@@ -276,85 +399,23 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
     conn = None
     try:
         conn = catalog.connect(dst, t.dst.db)
-        cur = conn.cursor()
-        kind = _dst_kind(cur, t)
+        kind = _dst_kind(conn.cursor(), t)
         if not _dst_usable(t, kind):
             return _missing_outcome(t, dry_run)
-        tbl = t.dst.three_part()
-        if kind == "ビュー":
-            vcols, bad = _read_view_columns(cur, t)
-            if bad:
-                return err(bad)
-            names = [c[0] for c in vcols]
-            insert_cols = [c[0] for c in vcols if c[1]]
-            identity_table = next((c[3] for c in vcols if c[2]), None)
-        else:
-            cols = _dst_columns(cur, t)
-            names = [c[0] for c in cols]
-            insert_cols = [c[0] for c in cols if not c[1] and not c[2]]
-            identity_table = tbl if any(c[3] for c in cols) else None
-        bad = _mismatch(src, cur, t, names)
-        if bad:
-            return err(bad)
-        if kind == "ビュー":
-            bad = _identity_problem(cur, d, vcols)  # 退避と DELETE より前に確かめる
-            if bad:
-                return err(bad)
-        conn.rollback()
-        cur.execute("SET XACT_ABORT ON; SET NOCOUNT ON;")
-        _check(cancel)
-
-        backup = model.unused_path(Path(folder) / "backup" / f"{t.dst.file_stem()}.bcp")
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        run_bcp(out_cmd(dst, t.dst, backup), cancel)
-        msgs.append(("INFO", f"{d}：退避しました（{backup}）"))
-        _check(cancel)
-
-        data = tmpdir / "src.bcp"
-        sent = run_bcp(out_cmd(src, t.src, data), cancel)
-        _check(cancel)
-
-        cur.execute(f"SELECT TOP 0 * INTO {temp} FROM {t.dst.three_part()}")
-        conn.commit()  # 一時表の作成を先に確定し、別接続の bcp が待たされないようにする
-        run_bcp(in_cmd(dst, temp, data), cancel)
-        _check(cancel)
-
-        before = _count(cur, tbl)
-        n_src = _count(cur, temp)
-        if n_src != sent:
-            conn.rollback()
-            return err(f"{d}：運んだ行数が合いません（移行元 {sent} 行・取り込み {n_src} 行）")
-        collist = ", ".join(model.quote(c) for c in insert_cols)
-        if delete:
-            cur.execute(f"DELETE FROM {tbl}")
-        _check(cancel)
-        if identity_table:  # 移行先がビューなら、ビューではなく裏の表に掛ける
-            _set_identity_insert(cur, identity_table, True)
-        cur.execute(f"INSERT INTO {tbl} ({collist}) SELECT {collist} FROM {temp}")
-        if identity_table:
-            _set_identity_insert(cur, identity_table, False)
-        after = _count(cur, tbl)
-        want = expected_count(delete, before, n_src)
-        if after != want:
-            conn.rollback()
-            return err(f"{d}：件数が合いません（期待 {want} 行・実際 {after} 行）")
-        msgs.append(("INFO", f"{d}：件数の照合 OK（移行元 {n_src} 行・移行先 {before} 行 → {after} 行）"))
-        _check(cancel)
-        if dry_run:
-            conn.rollback()
-            msgs.append(("DRY", f"{d}：入替できます（dry-run のため ROLLBACK しました）"))
-        else:
-            conn.commit()
-            msgs.append(("INFO", f"{d}：入替しました"))
+        swap = _Swap(src, dst, t, folder, delete, dry_run, cancel, conn, temp, msgs)
+        swap.prepare(kind)
+        swap.carry(tmpdir)
+        swap.replace()
         return Outcome("ok", msgs)
+    except _Stop as e:
+        return err(str(e))
+    except _CommitUnknown as e:
+        return err(f"{d}：確定したかどうか分かりません。移行先の件数を確かめてください：{e}")
     except (_Cancel, Cancelled):
-        _rollback(conn)
         return err(f"{d}：中止しました（ROLLBACK 済み）")
     except BcpNotFound:
-        _rollback(conn)
         return err(f"{d}：bcp が見つかりません（SQL Server のコマンドラインツールを入れてください）")
     except Exception as e:  # noqa: BLE001 - どんな失敗でもその表だけ戻して次へ
-        _rollback(conn)
         return err(f"{d}：入替に失敗しました（ROLLBACK しました）：{e}")
     finally:
         if conn is not None:
@@ -366,7 +427,7 @@ def swap_table(src: Server, dst: Server, t: Target, folder: Path, delete: bool,
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def check_table(src: Server, dst: Server, t: Target) -> Outcome:
+def check_table(src: Server, dst: Server, t: Target, delete: bool, cancel: threading.Event) -> Outcome:
     """本番の dry-run で、IDENTITY・トリガーのある表の入替の代わりに行う確認。列（名前・数・順番・型）と件数だけを見る。
     bcp も DML も退避もしない。"""
     d = t.dst.display()
@@ -384,10 +445,13 @@ def check_table(src: Server, dst: Server, t: Target) -> Outcome:
             bad = bad or _identity_problem(cur, d, vcols)
         if bad:
             return Outcome("error", [("ERROR", bad)])
+        found = cascade_problem(conn, dst, t, kind) if delete else None
+        if found and found[0] == "ERROR":
+            return Outcome("error", [found])
         m = _count(cur, t.dst.three_part())
         sconn = catalog.connect(src, t.src.db, autocommit=True)
         n = _count(sconn.cursor(), t.src.three_part())
-        return Outcome("skip", [("INFO", f"{d}：確認だけ行いました（移行元 {n} 行・移行先 {m} 行。"
+        return Outcome("skip", ([found] if found else []) + [("INFO", f"{d}：確認だけ行いました（移行元 {n} 行・移行先 {m} 行。"
                                          "本番の dry-run のため入替は流しません）")])
     except Exception as e:  # noqa: BLE001 - その表だけ誤りにして次へ
         return Outcome("error", [("ERROR", f"{d}：確認に失敗しました：{e}")])
