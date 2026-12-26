@@ -399,6 +399,32 @@ def test_swap_type_mismatch_changes_nothing(run, dst_conn, tmp_path):
     assert not (tmp_path / "backup").exists()
 
 
+def _alias_table(conn, base, column="dbo.PhoneNo"):
+    cur = conn.cursor()
+    if base:
+        cur.execute(f"CREATE TYPE dbo.PhoneNo FROM {base} NOT NULL")
+    cur.execute(f"CREATE TABLE dbo.Tel (Id int NOT NULL PRIMARY KEY, V {column} NOT NULL)")
+    conn.commit()
+
+
+@pytest.mark.db
+def test_swap_alias_type_matches_its_base_type(run, src_conn, dst_conn):
+    # 反映は別名の型を元の型に展開して作るので、入替も元の型で比べないと、反映した表へ入替できない
+    _alias_table(src_conn("SqltoolA"), "nvarchar(20)")
+    _alias_table(dst_conn("SqltoolA"), None, "nvarchar(20)")
+    out = run("Tel")
+    assert out.status == "ok", out.messages
+
+
+@pytest.mark.db
+def test_swap_same_alias_with_another_base_is_error(run, src_conn, dst_conn):
+    _alias_table(src_conn("SqltoolA"), "decimal(20,4)")
+    _alias_table(dst_conn("SqltoolA"), "decimal(10,2)")
+    out = run("Tel")
+    assert out.status == "error"
+    assert out.messages[-1][1] == "SqltoolA.dbo.Tel：移行元と列の型が違うため入替しません（V：decimal(20,4) → decimal(10,2)）"
+
+
 @pytest.mark.db
 def test_swap_identity_gaps_kept(run, src_conn, dst_conn):
     s = src_conn("SqltoolA")

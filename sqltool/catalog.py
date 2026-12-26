@@ -285,8 +285,8 @@ def module_definition(conn, t: Target) -> str:
     return rewrite_definition(row[0] if row else None, t.dst, t.src.display())
 
 
-def _type_sql(r) -> str:
-    name, length, prec, scale = r.type_name, r.max_length, r.precision, r.scale
+def type_text(name: str, length: int, prec: int, scale: int) -> str:
+    """型の書き方。CREATE TABLE の組み立てと、入替の型の比べ方で同じものを使う。"""
     if name in ("char", "varchar", "binary", "varbinary"):
         return f"{name}({'MAX' if length == -1 else length})"
     if name in ("nchar", "nvarchar"):
@@ -328,7 +328,7 @@ ORDER BY ic.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id
 def _column_sql(r) -> str:
     if r.comp_def is not None:
         return f"{model.quote(r.name)} AS {r.comp_def}" + (" PERSISTED" if r.is_persisted else "")
-    parts = [model.quote(r.name), _type_sql(r)]
+    parts = [model.quote(r.name), type_text(r.type_name, r.max_length, r.precision, r.scale)]
     if r.collation_name and r.collation_name != r.db_coll:
         parts.append(f"COLLATE {r.collation_name}")
     if r.is_identity:

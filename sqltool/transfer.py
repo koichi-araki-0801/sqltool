@@ -156,25 +156,14 @@ def _dst_columns(cur, t: Target) -> list[tuple[str, bool, bool, bool]]:
     return [(r[0], bool(r[1]), bool(r[2]), bool(r[3])) for r in cur.fetchall()]
 
 
-def _type_text(name: str, max_length: int, precision: int, scale: int) -> str:
-    if name in ("decimal", "numeric"):
-        return f"{name}({precision},{scale})"
-    if name in ("char", "varchar", "binary", "varbinary"):
-        return f"{name}({'max' if max_length == -1 else max_length})"
-    if name in ("nchar", "nvarchar"):
-        return f"{name}({'max' if max_length == -1 else max_length // 2})"
-    if name in ("datetime2", "time", "datetimeoffset"):
-        return f"{name}({scale})"
-    return name
-
-
 def column_types(cur, table: ObjName) -> list[tuple[str, str, str | None]]:
-    """(列名, 型の表記, 照合順序) を column_id 順に。"""
+    """(列名, 型の表記, 照合順序) を column_id 順に。別名の型は、反映と同じく元の型に展開する。"""
     cur.execute(
-        "SELECT c.name, ty.name, c.max_length, c.precision, c.scale, c.collation_name "
+        "SELECT c.name, COALESCE(bt.name, ty.name), c.max_length, c.precision, c.scale, c.collation_name "
         "FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
+        "LEFT JOIN sys.types bt ON bt.user_type_id = ty.system_type_id "
         "WHERE c.object_id = OBJECT_ID(?) ORDER BY c.column_id", table.three_part())
-    return [(r[0], _type_text(r[1], r[2], r[3], r[4]), r[5]) for r in cur.fetchall()]
+    return [(r[0], catalog.type_text(r[1], r[2], r[3], r[4]), r[5]) for r in cur.fetchall()]
 
 
 def first_type_diff(src_types, dst_types) -> tuple[str, str, str] | None:
