@@ -1,4 +1,5 @@
 import threading
+import time
 from pathlib import Path
 
 import pyodbc
@@ -301,6 +302,66 @@ def test_swap_cancel_before_start(run, dst_conn):
     c = dst_conn("SqltoolA")
     assert _count(c, "dbo.Fee") == 3
     assert _temps(c) == 0
+
+
+@pytest.fixture
+def blocked(dst_conn):
+    """移行先の顧客を、ほかの人が触れないように持つ。試験が失敗しても固まらないよう、10 秒で必ず手放す。"""
+    c = dst_conn("SqltoolA")
+    release = threading.Timer(10, c.rollback)
+
+    def hold():
+        c.cursor().execute("SELECT COUNT(*) FROM dbo.顧客 WITH (TABLOCKX, HOLDLOCK)").fetchall()
+        release.start()
+    yield hold
+    release.cancel()
+
+
+def _stop_soon(cancel):
+    threading.Timer(0.5, cancel.set).start()
+    return time.monotonic()
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("where", ["一時表を作る所", "移行先のロック"])
+def test_swap_cancel_while_waiting_for_lock(run, blocked, dst_conn, monkeypatch, where):
+    cancel, started = threading.Event(), []
+    real = transfer.run_bcp
+
+    def fake(cmd, ev):
+        n = real(cmd, ev)
+        if cmd[2] == "in":  # 運び終えてから、ほかの人がロックを取る
+            blocked()
+            started.append(_stop_soon(cancel))
+        return n
+
+    if where == "一時表を作る所":
+        blocked()
+        started.append(_stop_soon(cancel))
+    else:
+        monkeypatch.setattr(transfer, "run_bcp", fake)
+    out = run("顧客", cancel=cancel)
+    assert time.monotonic() - started[0] < 3
+    assert out.status == "error" and "中止しました（ROLLBACK 済み）" in out.messages[-1][1]
+
+
+@pytest.mark.db
+def test_check_table_cancel_while_waiting_for_lock(src_server, dst_server, src_conn, blocked):
+    t, cancel = _target(src_conn, "顧客"), threading.Event()
+    blocked()
+    start = _stop_soon(cancel)
+    out = transfer.check_table(src_server, dst_server, t, True, cancel)
+    assert time.monotonic() - start < 3
+    assert out.status == "error" and out.messages == [("ERROR", "SqltoolA.dbo.顧客：中止しました")]
+
+
+def test_cancellable_leaves_other_errors_alone():
+    class Cur:
+        def cancel(self):
+            pytest.fail("中止していないのに呼ばれた")
+    with pytest.raises(pyodbc.ProgrammingError):
+        with transfer.cancellable(Cur(), threading.Event()):
+            raise pyodbc.ProgrammingError("42000", "[42000] 別の誤り")
 
 
 @pytest.mark.db

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -117,6 +118,34 @@ class _Cancel(Exception):
 def _check(cancel: threading.Event) -> None:
     if cancel.is_set():
         raise _Cancel()
+
+
+_CANCEL_POLL_SEC = 0.1
+
+
+@contextmanager
+def cancellable(cur, cancel: threading.Event):
+    """中にいる間、中止が立てば、実行中の文を別スレッドから止めて _Cancel にする。ロックの待ちに上限が無いので、
+    これが無いと、待っている間は中止が効かない。COMMIT は包まない（確定したかどうか分からなくなるため）。"""
+    done = threading.Event()
+
+    def watch() -> None:
+        while not done.wait(_CANCEL_POLL_SEC):
+            if cancel.is_set():
+                cur.cancel()  # 文が始まる直前だと効かないので、抜けるまで繰り返す
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield
+    except pyodbc.Error as e:
+        if cancel.is_set() and e.args and e.args[0] == "HY008":  # 取り消された文の SQLSTATE
+            raise _Cancel() from None
+        raise
+    finally:
+        done.set()
+        watcher.join()  # 抜けた後の文（COMMIT など）を止めないよう、見張りの終わりを待つ
+    _check(cancel)
 
 
 def _dst_columns(cur, t: Target) -> list[tuple[str, bool, bool, bool]]:
@@ -331,8 +360,8 @@ class _Swap:
                 self.msgs.append(found)
         self.conn.rollback()
         cur.execute("SET XACT_ABORT ON; SET NOCOUNT ON;")
-        _check(self.cancel)
-        cur.execute(f"SELECT TOP 0 * INTO {self.temp} FROM {t.dst.three_part()}")
+        with cancellable(cur, self.cancel):
+            cur.execute(f"SELECT TOP 0 * INTO {self.temp} FROM {t.dst.three_part()}")
         self.conn.commit()  # 一時表の作成を先に確定し、別接続の bcp が待たされないようにする
 
     def carry(self, tmpdir: Path) -> None:
@@ -342,7 +371,9 @@ class _Swap:
         _check(self.cancel)
         run_bcp(in_cmd(self.dst, self.temp, data), self.cancel)
         _check(self.cancel)
-        self.n_src = _count(self.conn.cursor(), self.temp)
+        cur = self.conn.cursor()
+        with cancellable(cur, self.cancel):
+            self.n_src = _count(cur, self.temp)
         if self.n_src != sent:
             raise _Stop(f"{self.t.dst.display()}：運んだ行数が合いません（移行元 {sent} 行・取り込み {self.n_src} 行）")
 
@@ -350,7 +381,8 @@ class _Swap:
         """退避して入れ替える。最初に共有ロックを掛け、確定するまで持つ。掛けないと、退避してから DELETE までの間に
         ほかの人が足した行が、退避に入らないまま消える。"""
         t, d, cur, tbl = self.t, self.t.dst.display(), self.conn.cursor(), self.t.dst.three_part()
-        before = _count(cur, f"{tbl} WITH (TABLOCK, HOLDLOCK)")
+        with cancellable(cur, self.cancel):
+            before = _count(cur, f"{tbl} WITH (TABLOCK, HOLDLOCK)")
         backup = model.unused_path(Path(self.folder) / "backup" / f"{t.dst.file_stem()}.bcp")
         backup.parent.mkdir(parents=True, exist_ok=True)
         saved = run_bcp(out_cmd(self.dst, t.dst, backup), self.cancel)
@@ -359,20 +391,19 @@ class _Swap:
         self.msgs.append(("INFO", f"{d}：退避しました（{backup}）"))
         _check(self.cancel)
         collist = ", ".join(model.quote(c) for c in self.insert_cols)
-        if self.delete:
-            cur.execute(f"DELETE FROM {tbl}")
-        _check(self.cancel)
-        if self.identity_table:
-            _set_identity_insert(cur, self.identity_table, True)
-        cur.execute(f"INSERT INTO {tbl} ({collist}) SELECT {collist} FROM {self.temp}")
-        if self.identity_table:
-            _set_identity_insert(cur, self.identity_table, False)
-        after = _count(cur, tbl)
+        with cancellable(cur, self.cancel):
+            if self.delete:
+                cur.execute(f"DELETE FROM {tbl}")
+            if self.identity_table:
+                _set_identity_insert(cur, self.identity_table, True)
+            cur.execute(f"INSERT INTO {tbl} ({collist}) SELECT {collist} FROM {self.temp}")
+            if self.identity_table:
+                _set_identity_insert(cur, self.identity_table, False)
+            after = _count(cur, tbl)
         want = expected_count(self.delete, before, self.n_src)
         if after != want:
             raise _Stop(f"{d}：件数が合いません（期待 {want} 行・実際 {after} 行）")
         self.msgs.append(("INFO", f"{d}：件数の照合 OK（移行元 {self.n_src} 行・移行先 {before} 行 → {after} 行）"))
-        _check(self.cancel)
         if self.dry_run:
             self.conn.rollback()
             self.msgs.append(("DRY", f"{d}：入替できます（dry-run のため ROLLBACK しました）"))
@@ -448,11 +479,16 @@ def check_table(src: Server, dst: Server, t: Target, delete: bool, cancel: threa
         found = cascade_problem(conn, dst, t, kind) if delete else None
         if found and found[0] == "ERROR":
             return Outcome("error", [found])
-        m = _count(cur, t.dst.three_part())
+        with cancellable(cur, cancel):
+            m = _count(cur, t.dst.three_part())
         sconn = catalog.connect(src, t.src.db, autocommit=True)
-        n = _count(sconn.cursor(), t.src.three_part())
+        scur = sconn.cursor()
+        with cancellable(scur, cancel):
+            n = _count(scur, t.src.three_part())
         return Outcome("skip", ([found] if found else []) + [("INFO", f"{d}：確認だけ行いました（移行元 {n} 行・移行先 {m} 行。"
                                          "本番の dry-run のため入替は流しません）")])
+    except _Cancel:
+        return Outcome("error", [("ERROR", f"{d}：中止しました")])
     except Exception as e:  # noqa: BLE001 - その表だけ誤りにして次へ
         return Outcome("error", [("ERROR", f"{d}：確認に失敗しました：{e}")])
     finally:
