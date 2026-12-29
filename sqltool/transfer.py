@@ -383,7 +383,10 @@ class _Swap:
             if saved != before:
                 raise _Stop(f"{d}：運んだ行数が合いません（移行先 {before} 行・退避 {saved} 行）")
         except BaseException:
-            backup.unlink(missing_ok=True)  # 途中までの退避を残すと、正しい退避と取り違える
+            try:
+                backup.unlink(missing_ok=True)  # 途中までの退避を残すと、正しい退避と取り違える
+            except OSError:  # ほかのソフトが使っている。止まった本当の理由を隠さない
+                self.msgs.append(("WARN", f"{d}：途中までの退避ファイルを消せませんでした。使わずに消してください（{backup}）"))
             raise
         self.msgs.append(("INFO", f"{d}：退避しました（{backup}）"))
         _check(self.cancel)

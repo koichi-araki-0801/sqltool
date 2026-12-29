@@ -328,6 +328,28 @@ def test_swap_bad_backup_is_removed(run, dst_conn, monkeypatch, tmp_path, how):
 
 
 @pytest.mark.db
+def test_swap_reports_the_cancel_even_if_the_backup_is_locked(run, monkeypatch, tmp_path):
+    """途中までの退避を消せなくても、止まった本当の理由と、残ったファイルの場所を出す。"""
+    real = transfer.run_bcp
+
+    def cancel_backup(cmd, cancel):
+        if "backup" not in cmd[3]:
+            return real(cmd, cancel)
+        raise transfer.Cancelled
+
+    def locked(self, missing_ok=False):
+        raise PermissionError(13, "使用中")
+
+    monkeypatch.setattr(transfer, "run_bcp", cancel_backup)
+    monkeypatch.setattr(Path, "unlink", locked)
+    out = run("Fee")
+    assert out.status == "error"
+    assert out.messages[-1][1] == "SqltoolA.dbo.Fee：中止しました（ROLLBACK 済み）"
+    warn = [text for level, text in out.messages if level == "WARN"]
+    assert len(warn) == 1 and str(tmp_path / "backup") in warn[0]
+
+
+@pytest.mark.db
 def test_swap_cancel_before_start(run, dst_conn):
     ev = threading.Event()
     ev.set()
